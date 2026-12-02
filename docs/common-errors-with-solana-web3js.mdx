@@ -1,12 +1,12 @@
 ---
 title: "Common errors with @solana/web3.js"
-description: "Fix common @solana/web3.js errors on Chainstack Solana nodes: v1 code running on web3.js v3, @solana/spl-token install conflicts, and WebSocket subscriptions on Trader Nodes."
+description: "Fix common @solana/web3.js errors on Chainstack Solana nodes: v1 code running on web3.js v3, @solana/spl-token install conflicts, and WebSocket subscriptions when the WSS endpoint is on a separate host."
 ---
 
 **TLDR:**
 * `npm install @solana/web3.js` installs v3. Code written for v1 fails on v3, because key and transaction methods are async, numbers are `bigint`, account data is a `Uint8Array`, and some methods are removed.
 * `@solana/spl-token`, Anchor, and other libraries built on web3.js v1 don't run on v3. Install `@solana/web3.js@1` with them, or move to `@solana-program/token`.
-* On Trader Nodes, pass `wsEndpoint` to `Connection`, because their WSS endpoint is on a separate host.
+* If your node's WSS endpoint is on a different host than its HTTPS endpoint, pass `wsEndpoint` to `Connection`.
 
 ## Which @solana/web3.js version you have
 
@@ -119,11 +119,11 @@ Other package managers don't stop on this conflict. pnpm and Bun install v3 next
 
 Installing `@solana/spl-token-metadata` together with an unpinned `@solana/web3.js` can loop on `ERESOLVE` warnings without finishing. Pinning `@solana/web3.js@1` in the same command resolves it.
 
-## WebSocket subscriptions fail on Trader Nodes
+## WebSocket subscriptions fail on a separate WSS host
 
 `Connection` derives its WebSocket URL from the HTTPS endpoint when you don't pass `wsEndpoint`: it changes the scheme to `wss://` and keeps the host. On Global Nodes, the HTTPS and WSS endpoints share a host, so the derived URL is correct.
 
-On Trader Nodes, the WSS endpoint is on a separate host with a `ws-` prefix, such as `ws-nd-….p2pify.com`. The derived URL points at the HTTPS host instead, so subscriptions fail, and `sendAndConfirmTransaction` times out with `TransactionExpiredBlockheightExceededError`. Pass both endpoints from the node's [access details](/docs/manage-your-node#view-node-access-and-credentials):
+If a node's WSS endpoint is on a different host, the derived URL points at the HTTPS host instead, so subscriptions fail, and `sendAndConfirmTransaction` times out with `TransactionExpiredBlockheightExceededError`. Pass both endpoints from the node's [access details](/docs/manage-your-node#view-node-access-and-credentials):
 
 ```javascript
 const { Connection } = require("@solana/web3.js");
@@ -133,7 +133,7 @@ const connection = new Connection("YOUR_CHAINSTACK_HTTPS_ENDPOINT", {
 });
 ```
 
-Passing `wsEndpoint` works on every node type, and v1 and v3 derive the URL the same way. Trader Nodes are deprecated on December 1, 2026. See [Migrate from Trader Nodes](/docs/migrate-from-trader-nodes).
+Passing `wsEndpoint` works on every node type, and v1 and v3 derive the URL the same way.
 
 `@solana/kit` takes the RPC and subscription endpoints as separate inputs, so it never derives a URL:
 
