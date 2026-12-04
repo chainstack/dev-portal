@@ -8,6 +8,7 @@ This tutorial shows you how to watch an Ethereum address for incoming transfers 
 **TLDR**
 * Subscribe to a Chainstack Ethereum WSS endpoint with ethers v6 to watch an address for incoming transfers in real time.
 * Catch native ETH transfers by subscribing to new blocks (`newHeads`) and scanning each block's transactions for your address.
+* On networks with the Glamsterdam upgrade, catch every ETH transfer, including transfers made by contracts, by subscribing to the ETH `Transfer` logs filtered to your address.
 * Catch ERC-20 token transfers by subscribing to the token's `Transfer` logs filtered to your address, so the node does the filtering for you.
 * Includes the raw `eth_subscribe` (`newHeads` / `logs`) equivalent for stacks that don't use ethers.
 
@@ -15,7 +16,7 @@ This tutorial shows you how to watch an Ethereum address for incoming transfers 
 
 Ethereum gives you two real-time streams over a WebSocket connection, and which one you use depends on the type of transfer you want to catch.
 
-- Native ETH transfers — a plain transaction with a `value` and a `to` field. ETH transfers are not events, so there is no log to filter. You subscribe to new blocks, fetch each block's transactions, and keep the ones whose `to` is your address.
+- Native ETH transfers — a plain transaction with a `value` and a `to` field. Before the [Glamsterdam upgrade](/docs/ethereum-glamsterdam-upgrade), ETH transfers don't emit logs, so you subscribe to new blocks, fetch each block's transactions, and keep the ones whose `to` is your address. After Glamsterdam, every ETH transfer emits a `Transfer` log that you filter like a token transfer. Glamsterdam is active on Sepolia; see the upgrade page for the Hoodi and Mainnet schedule.
 - ERC-20 token transfers — emitted by the token contract as a `Transfer` event log, not as a transaction addressed to you. You subscribe to the `logs` stream filtered by the token contract and an indexed `to` topic, so the node returns only the transfers addressed to your account.
 
 Both streams need a persistent connection, which is why address monitoring uses a WSS endpoint rather than HTTPS. Learn more about the tradeoff in [Handle real-time data with WebSockets in JS & Python](/docs/handle-real-time-data-using-websockets-with-javascript-and-python).
@@ -120,8 +121,73 @@ Block 25498623 — scanning 526 transactions
 ```
 
 <Note>
-Block scanning catches direct ETH sends where the transaction's `to` is your address. ETH moved to your address inside a contract call — an internal transfer — is not a top-level transaction and does not show up here; detecting those requires tracing. See [Ethereum tooling](/docs/ethereum-tooling) for trace methods.
+Block scanning catches only direct ETH sends where the transaction's `to` is your address. To also catch ETH sent to your address by a contract call, use [ETH transfer logs](#monitor-eth-transfers-with-logs-after-glamsterdam) on Glamsterdam networks, or [trace methods](/docs/ethereum-tooling) on networks without Glamsterdam.
 </Note>
+
+## Monitor ETH transfers with logs after Glamsterdam
+
+On networks with the [Glamsterdam upgrade](/docs/ethereum-glamsterdam-upgrade), every ETH transfer with a nonzero value emits a `Transfer(address,address,uint256)` log from the system address `0xfffffffffffffffffffffffffffffffffffffffe`. The sender and recipient are the indexed topics and the amount in wei is the data, so you watch incoming ETH with the same kind of log filter as an ERC-20 token. The log appears for direct transfers and for ETH that a contract sends to your address.
+
+Save the following as `monitor-native-logs.js`, then paste the WSS endpoint of an Ethereum Sepolia node into `WSS_ENDPOINT`. The example watches an active Sepolia contract that receives ETH several times a minute — replace it with the address you want to monitor.
+
+```javascript monitor-native-logs.js
+const { ethers } = require("ethers");
+
+const WSS_ENDPOINT = "YOUR_CHAINSTACK_WSS_ENDPOINT";
+const WATCHED_ADDRESS = "0x7e3efcdc2cccfa6ac0dbd29da74003c693cd2cbc"; // replace with the address you monitor
+const SYSTEM_ADDRESS = "0xfffffffffffffffffffffffffffffffffffffffe"; // emits every ETH transfer log
+
+const provider = new ethers.WebSocketProvider(WSS_ENDPOINT);
+const transferTopic = ethers.id("Transfer(address,address,uint256)");
+
+// Only ETH transfer logs whose indexed `to` equals the watched address.
+const filter = {
+  address: SYSTEM_ADDRESS,
+  topics: [transferTopic, null, ethers.zeroPadValue(WATCHED_ADDRESS, 32)],
+};
+
+provider.on(filter, (log) => {
+  const from = ethers.getAddress("0x" + log.topics[1].slice(26));
+  console.log("Incoming ETH transfer:");
+  console.log(`  block: ${log.blockNumber}`);
+  console.log(`  tx:    ${log.transactionHash}`);
+  console.log(`  from:  ${from}`);
+  console.log(`  value: ${ethers.formatEther(BigInt(log.data))} ETH`);
+});
+
+console.log(`Watching ${ethers.getAddress(WATCHED_ADDRESS)} for incoming ETH...`);
+
+async function shutdown() {
+  await provider.destroy();
+  process.exit(0);
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+```
+
+Run it:
+
+```bash Shell
+node monitor-native-logs.js
+```
+
+Example output:
+
+```text
+Watching 0x7E3eFCDC2CccfA6aC0DBD29Da74003C693cd2CbC for incoming ETH...
+Incoming ETH transfer:
+  block: 12267560
+  tx:    0xb60d8bd5cf9dc175a0f09d84c2dd9fede9179634eb5f4d219e9fd7e9d82ca14a
+  from:  0x956962C34687A954e611A83619ABaA37Ce6bC78A
+  value: 0.011149 ETH
+Incoming ETH transfer:
+  block: 12267560
+  tx:    0xd4ae2ed7f9b5ee273a083ab9f7fe1e7f92c7dd0ce5fde88e1d765fec5aa8bf32
+  from:  0x956962C34687A954e611A83619ABaA37Ce6bC78A
+  value: 0.00001 ETH
+```
+
+On a network without Glamsterdam, this filter matches nothing because no account emits logs from the system address. Use the [block-scanning script](#monitor-incoming-eth-transfers) there.
 
 ## Monitor incoming ERC-20 token transfers
 
@@ -196,7 +262,7 @@ Incoming token transfer:
 ```
 
 <Note>
-This log filter runs on the node, so you receive only the transfers addressed to you — more efficient than scanning every block. To watch several tokens, create one filter per token, or omit the `to` topic to receive every `Transfer` and filter client-side. For a deeper look at logs and topics, see [Ethereum logs and filters](/docs/ethereum-logs-tutorial-series-logs-and-filters).
+This log filter runs on the node, so you receive only the transfers addressed to you — more efficient than scanning every block. To watch several tokens, create one filter per token, or omit the `to` topic to receive every `Transfer` and filter client-side. Keep the `address` in the filter: on Glamsterdam networks, a `Transfer` filter without an address also matches ETH transfer logs. For a deeper look at logs and topics, see [Ethereum logs and filters](/docs/ethereum-logs-tutorial-series-logs-and-filters).
 </Note>
 
 ## Handle disconnections and shut down cleanly
@@ -227,6 +293,12 @@ Subscribe to incoming USDC transfers for an address — the third topic is your 
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["logs",{"address":"0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48","topics":["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",null,"0x0000000000000000000000000000000aa232009084bd71a5797d089aa4edfad4"]}]}
+```
+
+On Glamsterdam networks, subscribe to incoming ETH for an address with the system address and the same topics:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["logs",{"address":"0xfffffffffffffffffffffffffffffffffffffffe","topics":["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",null,"0x0000000000000000000000007e3efcdc2cccfa6ac0dbd29da74003c693cd2cbc"]}]}
 ```
 
 The node replies with a subscription id, then pushes an `eth_subscription` message for each new block or matching log. For the full method reference, see [eth_subscribe ("newHeads")](/reference/ethereum-native-subscribe-newheads), [eth_subscribe ("logs")](/reference/ethereum-native-subscribe-logs), and [eth_getLogs](/reference/ethereum-getlogs) for backfilling history.
