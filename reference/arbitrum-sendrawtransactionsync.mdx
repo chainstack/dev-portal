@@ -28,7 +28,7 @@ Pass `timeout` as a number, as [EIP-7966](https://eips.ethereum.org/EIPS/eip-796
 
 ## Response
 
-* `result` — the complete transaction receipt object, the same structure returned by [eth_getTransactionReceipt](/reference/arbitrum-gettransactionreceipt): transaction hash, block information, gas usage, contract address (if applicable), logs, and status.
+* `result` — the transaction receipt object, with the same fields as [eth_getTransactionReceipt](/reference/arbitrum-gettransactionreceipt): transaction hash, block information, gas usage, contract address (if applicable), logs, and status.
 
 Alongside the standard receipt fields, Arbitrum includes:
 
@@ -36,7 +36,19 @@ Alongside the standard receipt fields, Arbitrum includes:
 * `l1BlockNumber` — the block number of the first non-Arbitrum ancestor chain, usable for `block.number` calls.
 * `timeboosted` — `true` if the transaction was sequenced through the Arbitrum [Timeboost](https://docs.arbitrum.io/how-arbitrum-works/timeboost/gentle-introduction) express lane, `false` otherwise.
 
-If the timeout elapses before the transaction is included in a block, the call returns error code `4` with the transaction hash in `data`. The node has already submitted the transaction, so use that hash with [eth_getTransactionReceipt](/reference/arbitrum-gettransactionreceipt) to get the receipt later.
+### Early receipt
+
+On Arbitrum Sepolia, the node returns the receipt as soon as the sequencer executes the transaction, before the block is complete. The early receipt has the same `status`, `logs`, gas usage, `blockNumber`, and `transactionIndex` as the final receipt, with these differences:
+
+* `blockHash` — `0x0000000000000000000000000000000000000000000000000000000000000000`, because the block isn't complete yet.
+* `provisional` — `true`, which marks the receipt as early.
+* `pgaRound` — the [Priority Gas Auction](https://docs.arbitrum.io/how-arbitrum-works/priority-gas-auction) round that executed the transaction.
+
+[eth_getTransactionReceipt](/reference/arbitrum-gettransactionreceipt) returns the final receipt with the real `blockHash` and neither `provisional` nor `pgaRound`. In rare cases, such as a sequencer failure before the block is written, an early receipt is retracted. When you need the `blockHash` or the canonical receipt, call eth_getTransactionReceipt.
+
+Arbitrum One gets the early receipt when Offchain Labs rolls the change out to mainnets; see the Offchain Labs [transaction submission notice](https://docs.arbitrum.io/notices/transaction-submission-changes-notice) for the date. Until then, Arbitrum One returns the full receipt after the block is sealed.
+
+If the timeout elapses before the node has a receipt, the call returns error code `4` with the transaction hash in `data`. The transaction is already submitted, so use that hash with [eth_getTransactionReceipt](/reference/arbitrum-gettransactionreceipt) to get the receipt later.
 
 ## Use case
 
@@ -46,4 +58,3 @@ The `eth_sendRawTransactionSync` method is particularly useful for:
 * Layer 2 solutions with fast block times where rapid transaction throughput is critical.
 * DApps and wallets seeking to improve user experience with faster transaction confirmations.
 * Trading applications where transaction latency directly impacts performance.
-* Applications requiring stronger delivery guarantees than standard asynchronous transaction submission.
