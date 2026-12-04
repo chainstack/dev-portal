@@ -1,6 +1,6 @@
 ---
 title: "Polkadot tooling"
-description: "Complete Polkadot tooling guide for Chainstack nodes. Use @polkadot/api, py-substrate-interface, subxt, GSRPC, and Substrate sidecar for Polkadot development."
+description: "Complete Polkadot tooling guide for Chainstack nodes. Use @polkadot/api, py-substrate-interface, subxt, GSRPC, and the Polkadot REST API for Polkadot development."
 ---
 
 Get started with a [reliable Polkadot RPC endpoint](https://chainstack.com/build-better-with-polkadot/) to use the tools below.
@@ -197,16 +197,91 @@ func main() {
 
 where `YOUR_CHAINSTACK_HTTPS_ENDPOINT` is your Chainstack HTTP endpoint.
 
-## Substrate sidecar
+## Polkadot REST API
 
-REST gateway that exposes common chain data without running a full indexer.
+[Polkadot REST API](https://github.com/paritytech/polkadot-rest-api) is Parity's REST service for Polkadot SDK-based chains and the successor to Substrate API Sidecar. It serves block, account, pallet, runtime, and transaction data over plain HTTP, so you can read the chain without a Substrate client library.
 
-Chainstack runs the sidecar for you, so all you need is to get the endpoint on your [node details](/docs/manage-your-node#view-node-access-and-credentials) and query it.
+Chainstack runs the Polkadot REST API for you, and every API route is under the `/v1` prefix. To query it:
 
-Example:
+1. Copy the **Sidecar API endpoint** from your [node access and credentials](/docs/manage-your-node#view-node-access-and-credentials).
+2. Append a `/v1` route to the endpoint and send a `GET` request:
 
 ```shell
-curl YOUR_CHAINSTACK_SIDECAR_ENDPOINT/blocks/head
+curl YOUR_CHAINSTACK_REST_API_ENDPOINT/v1/blocks/head/header
 ```
 
-where `YOUR_CHAINSTACK_SIDECAR_ENDPOINT` is your Chainstack sidecar endpoint.
+where `YOUR_CHAINSTACK_REST_API_ENDPOINT` is the **Sidecar API endpoint** of your node.
+
+Example response:
+
+```json
+{
+  "parentHash": "0x5266870f8ac28314afcbbc2773b111ffc9de9639cc8f6156127b1dbdcda883d1",
+  "number": "34156602",
+  "stateRoot": "0x748df5e0aa1cd0473aade22270f075e7ecc865f54c8a7f87f9022bec0f99857a",
+  "extrinsicsRoot": "0x663d1cfd12462b238ef688331782ad2f94b69ef5372c509028e4fe037472a8d7",
+  "digest": {
+    "logs": [
+      {
+        "preRuntime": [
+          "0x42414245",
+          "0x037d000000ca61d81100000000500eb422a10c8e1ed2ad10fa5de6e72ceb8e83893ce1130c43f75669cd7573292490368f246ec530b1494f6f39de14caaaf472e31c05e4d79bf432359bd9010067529b86bedfd55053d36e55279012725ae0b6ed55fdab52235a991fc0a24f07"
+        ]
+      },
+      {
+        "consensus": [
+          "0x42454546",
+          "0x0308e0b844fa7b362a3fd5361daf1f901e812aa5ab2c3b237ca7dc1b51093ec6d4"
+        ]
+      },
+      {
+        "seal": [
+          "0x42414245",
+          "0x48c3a4829550a186ff744d8ec32566020c0b18ccdb9038e316c1ce70d0ee7145b1ada8705bb140f1bb39ca88c6d66e8af4539a93a6350ce9cd37c626ac9e4a88"
+        ]
+      }
+    ]
+  },
+  "hash": "0xcb7178c204b979c2ddb14249cd410e0876b28ef2f893b3a5592166e4f157fd17"
+}
+```
+
+For every route and its parameters, see the [Polkadot REST API reference](https://paritytech.github.io/polkadot-rest-api/).
+
+### What changed from Substrate API Sidecar
+
+Polkadot REST API keeps most Substrate API Sidecar routes and response fields. Update a Sidecar client for these breaking changes:
+
+- Every route moves under the `/v1` prefix — `/blocks/head` becomes `/v1/blocks/head`. A path without the prefix returns HTTP 404.
+- An error response is a JSON object with one `error` field, for example `{"error":"Invalid block parameter"}`, in place of the Sidecar `code`, `message`, and `stack` fields.
+- An unrecognized query parameter returns HTTP 400, where Sidecar ignored it.
+- The `balance-info`, `proxy-info`, and `vesting-info` account routes return HTTP 503 when the read from the node fails, instead of a zero balance or an empty list. Retry the request on HTTP 503.
+- Use `format=object` in place of the `useRcBlockFormat=object` query parameter.
+- Polkadot REST API drops 17 Sidecar routes, listed in [Which Sidecar routes no longer exist](#which-sidecar-routes-no-longer-exist).
+
+For the full list, including coretime field renames and number types, see the upstream [migration guide](https://github.com/paritytech/polkadot-rest-api/blob/main/docs/guides/MIGRATION.md).
+
+### Which Sidecar routes no longer exist
+
+Polkadot REST API drops 17 Substrate API Sidecar routes, and none of them has a replacement route:
+
+- Block traces:
+  - `/experimental/blocks/head/traces`
+  - `/experimental/blocks/{blockId}/traces`
+  - `/experimental/blocks/head/traces/operations`
+  - `/experimental/blocks/{blockId}/traces/operations`
+  - `/experimental/rc/blocks/head/traces`
+  - `/experimental/rc/blocks/{blockId}/traces`
+  - `/experimental/rc/blocks/head/traces/operations`
+  - `/experimental/rc/blocks/{blockId}/traces/operations`
+- ink! contract queries:
+  - `POST /contracts/ink/{address}/query`
+- Parachains, crowdloans, auctions, and leases:
+  - `/paras`
+  - `/paras/crowdloans`
+  - `/paras/{paraId}/crowdloan-info`
+  - `/paras/{paraId}/lease-info`
+  - `/paras/auctions/current`
+  - `/paras/leases/current`
+  - `/paras/head/backed-candidates`
+  - `/paras/head/included-candidates`
