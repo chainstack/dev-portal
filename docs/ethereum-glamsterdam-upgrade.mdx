@@ -1,0 +1,172 @@
+---
+title: "Ethereum: Glamsterdam upgrade"
+description: "What the Ethereum Glamsterdam upgrade changes for RPC users: ETH transfers emit logs, transfers to new accounts cost 204,600 gas, block-level access lists with eth_getBlockAccessList, and new block header fields. Active on Sepolia; Hoodi on December 15, 2026."
+---
+
+Glamsterdam is the Ethereum network upgrade that combines the Amsterdam execution-layer upgrade and the Gloas consensus-layer upgrade. It activated on Sepolia on October 6, 2026, and activates on Hoodi on December 15, 2026, at 19:12:24 UTC. Ethereum Mainnet activation is targeted for January 26, 2027, and core developers confirm the Mainnet date only after the Hoodi fork runs cleanly.
+
+| Network | Activation epoch | Activation time (UTC) | Status |
+| --- | --- | --- | --- |
+| Sepolia | 353024 | Oct 6, 2026, 13:53:36 | Active |
+| Hoodi | 143616 | Dec 15, 2026, 19:12:24 | Scheduled |
+| Mainnet | 505600 | Jan 26, 2027 | Targeted, not final |
+
+The Hoodi block gas limit rises to 200M at the same epoch as the fork.
+
+Glamsterdam includes 20 core Ethereum Improvement Proposals (EIPs), listed with the supporting networking EIPs in [EIP-7773](https://eips.ethereum.org/EIPS/eip-7773). These change how transactions, gas, logs, blocks, and contracts behave for RPC users:
+
+| EIP | Change | What it means for you |
+| --- | --- | --- |
+| [EIP-7708](https://eips.ethereum.org/EIPS/eip-7708) | ETH transfers emit a log | Every ETH transfer with a nonzero value, including one made by a contract, emits a `Transfer` log you can filter with `eth_getLogs` and `eth_subscribe` |
+| [EIP-2780](https://eips.ethereum.org/EIPS/eip-2780), [EIP-8037](https://eips.ethereum.org/EIPS/eip-8037), [EIP-8038](https://eips.ethereum.org/EIPS/eip-8038) | Transaction base cost split into separate charges; state creation and state access repriced | An ETH transfer to a new account uses 204,600 gas instead of 21,000. A hardcoded 21,000 gas limit fails for these transfers |
+| [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928) | Block-level access lists | New header field `blockAccessListHash` and new method `eth_getBlockAccessList` |
+| [EIP-7843](https://eips.ethereum.org/EIPS/eip-7843) | `SLOTNUM` opcode | New header field `slotNumber` with the block's beacon chain slot |
+| [EIP-7778](https://eips.ethereum.org/EIPS/eip-7778) | Block gas accounting without refunds | Together with EIP-8037, the header `gasUsed` no longer equals the last receipt's `cumulativeGasUsed` |
+| [EIP-7954](https://eips.ethereum.org/EIPS/eip-7954) | Larger contract size limits | Contract code up to 64 KiB and initcode up to 128 KiB |
+| [EIP-7976](https://eips.ethereum.org/EIPS/eip-7976), [EIP-7981](https://eips.ethereum.org/EIPS/eip-7981) | Higher calldata floor and access list cost | Calldata-heavy transactions and transactions with access lists cost more gas |
+| [EIP-8024](https://eips.ethereum.org/EIPS/eip-8024) | `DUPN`, `SWAPN`, and `EXCHANGE` opcodes | New stack opcodes for compilers |
+| [EIP-8246](https://eips.ethereum.org/EIPS/eip-8246) | `SELFDESTRUCT` no longer burns ETH | A contract that self-destructs in its creation transaction with itself as the beneficiary keeps its balance |
+
+EIP-7495, EIP-7688, EIP-7732 (enshrined proposer-builder separation), EIP-7916, EIP-8045, EIP-8061, and EIP-8282 change consensus-layer data structures, block building, and validator operations. EIP-7997 makes the deterministic deployment factory at `0x4e59b44847b379578588920cA78FbF26c0B4956C` part of the protocol; the factory is already deployed on Sepolia, Hoodi, and Mainnet.
+
+<Check>
+Chainstack Ethereum Sepolia Global Nodes serve Glamsterdam blocks, including the `eth_getBlockAccessList` method and the new block header fields.
+</Check>
+
+## ETH transfers emit logs (EIP-7708)
+
+After Glamsterdam, every ether (ETH) transfer with a nonzero value emits a log with the same shape as an ERC-20 `Transfer` event. You can find incoming and outgoing ETH with `eth_getLogs` or an `eth_subscribe` `logs` subscription instead of scanning every transaction or tracing contract calls.
+
+Each ETH transfer log has these fields:
+
+* `address` — `0xfffffffffffffffffffffffffffffffffffffffe`, the system address that emits every ETH transfer log.
+* `topics[0]` — `0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef`, the hash of `Transfer(address,address,uint256)`.
+* `topics[1]` — the sender address, left-padded to 32 bytes.
+* `topics[2]` — the recipient address, left-padded to 32 bytes.
+* `data` — the amount in wei as a 32-byte value.
+
+These operations emit an ETH transfer log when they move a nonzero value to a different account:
+
+* A transaction with a `value`. Its log comes before any other log of the transaction.
+* A contract call that sends ETH, for example a contract paying out to an address.
+* A `SELFDESTRUCT` that sends the contract's balance to a beneficiary.
+* A `CREATE` or `CREATE2` that funds the new contract.
+
+Zero-value transfers, transfers from an account to itself, priority fees paid to the block proposer, the burned base fee, and validator withdrawals don't emit a log.
+
+This `eth_getLogs` request returns the ETH that address `0x09d42c9bac97930ea0825538fff29182a330f16f` received in Sepolia block `0xbb2fda`:
+
+```shell cURL
+curl -X POST YOUR_CHAINSTACK_ENDPOINT \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":[{"fromBlock":"0xbb2fda","toBlock":"0xbb2fda","address":"0xfffffffffffffffffffffffffffffffffffffffe","topics":["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",null,"0x00000000000000000000000009d42c9bac97930ea0825538fff29182a330f16f"]}]}'
+```
+
+```json Response
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": [
+    {
+      "address": "0xfffffffffffffffffffffffffffffffffffffffe",
+      "topics": [
+        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+        "0x0000000000000000000000003d637318ae0d8212c5c1285a47374f4ae3e94957",
+        "0x00000000000000000000000009d42c9bac97930ea0825538fff29182a330f16f"
+      ],
+      "data": "0x00000000000000000000000000000000000000000000000000035f087d7f3e00",
+      "blockHash": "0xcd13d9aa7bdb386380537e73430a83e9dc46642a3cdbde8200f841478fd3a056",
+      "blockNumber": "0xbb2fda",
+      "blockTimestamp": "0x6b1248f4",
+      "transactionHash": "0x0777400768f19e603dcf176d031ae201e54ae7bcf1f3ed237b084248a9a3c514",
+      "transactionIndex": "0x4d",
+      "logIndex": "0xa7",
+      "removed": false
+    }
+  ]
+}
+```
+
+The `data` value `0x35f087d7f3e00` is 948,915,000,000,000 wei, or 0.000948915 ETH, sent by `0x3d637318ae0d8212c5c1285a47374f4ae3e94957`.
+
+A `Transfer` filter that sets `topics` but no `address` now also matches ETH transfer logs. Check that a log's `address` is a token contract before you decode it as a token transfer.
+
+For a complete monitoring script, see [Monitor an Ethereum address for incoming transactions in real time](/docs/ethereum-monitor-address-transactions).
+
+## Gas for ETH transfers to new accounts (EIP-2780, EIP-8037, EIP-8038)
+
+Glamsterdam replaces the flat 21,000 gas base cost of a transaction with separate charges for the sender, the recipient, and the value transfer, and charges 183,600 gas of state gas for creating an account. A plain ETH transfer to an existing account still uses 21,000 gas, but a transfer to a new account uses 204,600 gas.
+
+| Transaction without calldata | Gas used |
+| --- | --- |
+| ETH transfer to an existing account | 21,000 |
+| ETH transfer to a new account | 204,600 (21,000 plus 183,600 state gas) |
+| Zero-value transaction to an account without code | 15,000 |
+| Transaction to the sender's own address | 12,000 |
+
+An account is new when it has no balance, a zero nonce, and no code.
+
+Don't hardcode a 21,000 gas limit for ETH transfers. Estimate the limit instead:
+
+* ethers.js and viem — leave the gas limit out, and the library calls `eth_estimateGas`.
+* web3.py — set `gas` to the result of `w3.eth.estimate_gas(tx)` before you sign the transaction.
+
+On Sepolia, `eth_estimateGas` returns `207391` for an ETH transfer to a new account, and the transaction uses 204,600 gas. A call to `eth_estimateGas` or `eth_call` with a 21,000 gas limit for the same transfer fails with `-32003` `out of gas: gas required exceeds: 21000`. A signed transaction with a 21,000 gas limit to a new account passes the intrinsic gas check, so the network includes it with status `0x0`: the recipient receives nothing, the sender's nonce increases, and the sender pays for 21,000 gas.
+
+Glamsterdam also reprices other state writes and state access:
+
+* Writing a storage slot for the first time costs 97,920 gas of state gas instead of 20,000 gas, so an ERC-20 transfer to an address that never held the token costs more.
+* Deployed contract code costs 1,530 gas of state gas per byte instead of 200 gas.
+* Accessing an account for the first time in a transaction costs 3,000 gas instead of 2,600.
+
+## Block gasUsed and receipts (EIP-7778, EIP-8037)
+
+After Glamsterdam, a block header's `gasUsed` and the receipts' `cumulativeGasUsed` measure different things, so the last receipt's `cumulativeGasUsed` no longer equals the header's `gasUsed`:
+
+* Receipt `gasUsed` — the gas the transaction paid for: execution gas plus state gas, after refunds. `cumulativeGasUsed` adds up `gasUsed` for the transaction and every earlier transaction in the block.
+* Header `gasUsed` — the larger of the block's total execution gas and its total state gas, with refunds not subtracted. The block gas limit and the base fee calculation use this value.
+
+For example, Sepolia block `12267483` has a `gasLimit` of 199,804,308 and a header `gasUsed` of 143,122,320, while its last receipt has a `cumulativeGasUsed` of 226,286,837. To measure how full a block is, compare the header `gasUsed` with `gasLimit`; a sum of receipt gas can be larger than the gas limit.
+
+## Block-level access lists (EIP-7928)
+
+Every Glamsterdam block commits to a block-level access list: each account and storage slot the block touched, with the balance, nonce, code, and storage changes and the position in the block where each change happened.
+
+* The block header carries `blockAccessListHash`, the Keccak-256 hash of the RLP-encoded access list.
+* The access list itself isn't part of the block that `eth_getBlockByNumber` returns. Read it with [eth_getBlockAccessList](/reference/ethereum-getblockaccesslist).
+
+## New block header fields
+
+`eth_getBlockByNumber` and `eth_getBlockByHash` return two new fields for Glamsterdam blocks. Blocks from before activation don't have them.
+
+* `blockAccessListHash` — the hash of the block's access list.
+* `slotNumber` — the beacon chain slot of the block, as a hexadecimal quantity. Contracts read the same value with the `SLOTNUM` opcode (`0x4b`), which costs 2 gas.
+
+These fields of Sepolia block `12267482` show both:
+
+```json
+{
+  "number": "0xbb2fda",
+  "hash": "0xcd13d9aa7bdb386380537e73430a83e9dc46642a3cdbde8200f841478fd3a056",
+  "timestamp": "0x6b1248f4",
+  "slotNumber": "0xb2d0f7",
+  "blockAccessListHash": "0x41741a98a3cad2a9ce77b14712eebc8ece79cb5d13352208befc60b73f4685a2"
+}
+```
+
+`0xb2d0f7` is slot 11,718,903. The first Glamsterdam block on Sepolia, block 11,856,337, has `slotNumber` `0xac6000`, slot 11,296,768, the first slot of activation epoch 353024.
+
+## Other changes for contract developers
+
+* The contract code size limit rises from 24 KiB to 64 KiB (65,536 bytes), and the initcode size limit from 48 KiB to 128 KiB (131,072 bytes) ([EIP-7954](https://eips.ethereum.org/EIPS/eip-7954)).
+* The calldata floor cost rises to 64 gas per byte for both zero and nonzero bytes, from 10 and 40 ([EIP-7976](https://eips.ethereum.org/EIPS/eip-7976)).
+* Each access list entry adds 64 gas per byte on top of its existing cost: 1,280 gas per address and 2,048 gas per storage key ([EIP-7981](https://eips.ethereum.org/EIPS/eip-7981)).
+* `DUPN`, `SWAPN`, and `EXCHANGE` reach stack items deeper than the 16 that `DUP` and `SWAP` can access ([EIP-8024](https://eips.ethereum.org/EIPS/eip-8024)).
+
+## Additional resources
+
+* [EIP-7773: Hardfork Meta - Glamsterdam](https://eips.ethereum.org/EIPS/eip-7773)
+* [Ethereum Foundation: Glamsterdam Hoodi announcement](https://blog.ethereum.org/2026/12/01/glamsterdam-hoodi-reschedule)
+* [eth_getBlockAccessList](/reference/ethereum-getblockaccesslist)
+* [Ethereum methods](/docs/ethereum-methods)
+* [Monitor an Ethereum address for incoming transactions in real time](/docs/ethereum-monitor-address-transactions)
