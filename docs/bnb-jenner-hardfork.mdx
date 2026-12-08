@@ -1,9 +1,9 @@
 ---
 title: "BNB Smart Chain: Jenner hardfork"
-description: "What the BNB Smart Chain Jenner hardfork changes on December 8, 2026: CAS20 token precompiles, the payment lane, and a millisecond timestamp precompile, plus the RPC changes that ship with BSC client v1.8."
+description: "What the BNB Smart Chain Jenner hardfork changed on December 8, 2026: CAS20 token precompiles, the payment lane, and a millisecond timestamp precompile, plus the RPC changes that ship with BSC client v1.8."
 ---
 
-Jenner is a BNB Smart Chain (BSC) hardfork that activates on Mainnet on December 8, 2026, at 02:30 UTC (Unix timestamp `1796697000`). It activated on BNB Smart Chain Testnet (Chapel) on October 29, 2026.
+Jenner is a BNB Smart Chain (BSC) hardfork that activated on Mainnet on December 8, 2026, at 02:30 UTC (Unix timestamp `1796697000`), at block 138,067,020. It activated on BNB Smart Chain Testnet (Chapel) on October 29, 2026.
 
 Jenner includes three BSC-only BNB Evolution Proposals (BEPs), listed in [BEP-718](https://github.com/bnb-chain/BEPs/blob/master/BEPs/BEP-718.md):
 
@@ -15,15 +15,15 @@ Jenner includes three BSC-only BNB Evolution Proposals (BEPs), listed in [BEP-71
 
 Jenner also charges the double-sign evidence precompile at `0x68` per input byte.
 
-The BSC client release that schedules the fork, v1.8.2, also carries RPC changes that apply as soon as a node upgrades, before activation. See [RPC changes that ship with the client upgrade](#rpc-changes-that-ship-with-the-client-upgrade).
+The BSC client release that scheduled the fork, v1.8.2, also carries RPC changes that don't depend on activation. See [RPC changes that ship with the client upgrade](#rpc-changes-that-ship-with-the-client-upgrade).
 
 <Check>
-Chainstack BNB Smart Chain Global Nodes serve requests at recent blocks with BSC client v1.8.2, the release that schedules Jenner on Mainnet.
+Chainstack BNB Smart Chain Global Nodes serve requests at recent blocks with BSC client v1.8.2, which includes Jenner.
 </Check>
 
 ## Millisecond block timestamp precompile (BEP-706)
 
-After activation, a precompiled contract at `0x0000000000000000000000000000000000000070` returns the executing block's timestamp in milliseconds. It closes a gap left by faster blocks: BSC blocks now come faster than once a second, so several blocks can share one `block.timestamp` value.
+From the activation block, a precompiled contract at `0x0000000000000000000000000000000000000070` returns the executing block's timestamp in milliseconds. It closes a gap left by faster blocks: BSC blocks now come faster than once a second, so several blocks can share one `block.timestamp` value.
 
 * Input: none. The precompile ignores calldata.
 * Output: a 32-byte big-endian unsigned integer, the block time in milliseconds since the Unix epoch.
@@ -40,19 +40,19 @@ function milliTimestamp() internal view returns (uint64) {
 }
 ```
 
-Before activation, `0x70` holds no code and an `eth_call` to it returns `0x`. You can preview the precompile before activation with an `eth_call` that overrides the block time to a moment after it:
+An `eth_call` to `0x70` returns the millisecond time of the block it runs in:
 
 ```shell cURL
 curl -X POST YOUR_CHAINSTACK_ENDPOINT \
   -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"to":"0x0000000000000000000000000000000000000070","data":"0x"},"latest",null,{"time":"0x6b176be4"}]}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"to":"0x0000000000000000000000000000000000000070","data":"0x"},"latest"]}'
 ```
 
 ```json Response
-{"jsonrpc":"2.0","id":1,"result":"0x000000000000000000000000000000000000000000000000000001a2537d72a0"}
+{"jsonrpc":"2.0","id":1,"result":"0x000000000000000000000000000000000000000000000000000001a253f90438"}
 ```
 
-`0x1a2537d72a0` is `1796697060000` milliseconds, the overridden time `0x6b176be4` (`1796697060` seconds) times 1,000. The millisecond part is zero because overriding only `time` resets the millisecond remainder.
+`0x1a253f90438` is `1796705158200` milliseconds: the block's `timestamp` of `1796705158` seconds times 1,000, plus the `200` millisecond remainder in its `mixHash`. The same call against a block before activation returns `0x`, because the precompile does not exist there.
 
 ## Payment lane (BEP-703)
 
@@ -70,7 +70,7 @@ generalGasUsed + max(paymentGasUsed, paymentLaneQuota) <= gasLimit
 paymentLaneQuota = gasLimit × ratio / 10000      # ratio defaults to 500, capped at 1000
 ```
 
-At the current Mainnet block gas limit of 70,000,000, the quota is 3,500,000 gas. When payment transactions use less than the quota, general transactions are limited to the rest, 66,500,000 gas. When payment demand meets or exceeds the quota, payment and general transactions compete for the remaining space on equal fee terms.
+At a block gas limit of 80,000,000, the quota is 4,000,000 gas. When payment transactions use less than the quota, general transactions are limited to the rest, 76,000,000 gas. Read `gasLimit` from the latest block for the current value. When payment demand meets or exceeds the quota, payment and general transactions compete for the remaining space on equal fee terms.
 
 Governance can change the ratio, up to 10%, and the payment contract list through the `PaymentLane` system contract at `0x0000000000000000000000000000000000002007`. A change takes effect from the block after the one that carries it.
 
@@ -86,7 +86,7 @@ CAS20 is a fungible token standard implemented in the node as stateful precompil
 
 Token addresses are derived deterministically and start with `0xCA52`. A token account holds a one-byte sentinel instead of executable code.
 
-The hardfork puts the CAS20 code on every node, but token creation stays closed until an administrator appointed by BSC governance opens it through the ActivationRegistry. Existing BEP-20 tokens are unaffected.
+The hardfork put the CAS20 code on every node. Token creation opens separately, when an administrator appointed by BSC governance turns it on through the ActivationRegistry. Existing BEP-20 tokens are unaffected.
 
 ## RPC changes that ship with the client upgrade
 
