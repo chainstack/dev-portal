@@ -1,0 +1,146 @@
+---
+title: "OP Stack: Lagoon upgrade"
+description: "What the OP Stack Lagoon upgrade (Upgrade 22) changes for RPC users on Optimism, Unichain, and Ink: post-execution transactions of type 0x7D, the opGasRefund receipt field, interop between Optimism and Unichain, smaller BLS12-381 precompile limits, and re-proving withdrawals. Testnets on December 10, 2026; mainnets targeted for January 11, 2027."
+---
+
+Lagoon is the OP Stack hardfork that Upgrade 22 activates on Optimism, Unichain, and Ink. It activates on the testnets on December 10, 2026, at 16:00:01 UTC and is scheduled on the mainnets for January 11, 2027, at 16:00:01 UTC. The mainnet date depends on Optimism Governance approval.
+
+| Network | Lagoon activation (UTC) | `lagoon_time` | Interop |
+| --- | --- | --- | --- |
+| Optimism Sepolia Testnet | Dec 10, 2026, 16:00:01 | `1796918401` | With Unichain Sepolia Testnet |
+| Unichain Sepolia Testnet | Dec 10, 2026, 16:00:01 | `1796918401` | With Optimism Sepolia Testnet |
+| Optimism Mainnet | Jan 11, 2027, 16:00:01 | `1799683201` | With Unichain Mainnet |
+| Unichain Mainnet | Jan 11, 2027, 16:00:01 | `1799683201` | With Optimism Mainnet |
+| Ink Mainnet | Jan 11, 2027, 16:00:01 | `1799683201` | None |
+
+Ink Sepolia, Soneium, and Soneium Minato activate Lagoon at the same timestamps. Lagoon is scheduled per chain, and other OP Stack chains, including Base, World Chain, and Zora, aren't part of Upgrade 22.
+
+Lagoon changes what blocks, transactions, and receipts can contain:
+
+| Change | What it means for you |
+| --- | --- |
+| [Post-execution transaction](#post-execution-transactions-type-0x7d), type `0x7D` | A block can end with a system transaction of a type that older decoders don't recognize |
+| [`opGasRefund` receipt field](#gas-rebates-and-the-opgasrefund-receipt-field) | A receipt can report gas that the sequencer rebated to the transaction |
+| [Interop between Optimism and Unichain](#interop-between-optimism-and-unichain) | `safe` and `finalized` advance together on both chains of a pair |
+| [BLS12-381 precompile input limits](#bls12-381-precompile-input-limits) | The maximum input sizes of three precompiles shrink |
+| [Activation block](#the-lagoon-activation-block) | The first Lagoon block carries only deposit transactions |
+
+Upgrade 22 also upgrades the L1 contracts before Lagoon activates. On Optimism and Unichain, that upgrade requires some withdrawals to be proven again. See [Re-prove withdrawals from Optimism and Unichain](#re-prove-withdrawals-from-optimism-and-unichain).
+
+## Post-execution transactions (type `0x7D`)
+
+From Lagoon, a block can end with one post-execution transaction, an EIP-2718 transaction of type `0x7D`. The sequencer appends it to carry gas rebates under Sequencer Defined Metering (SDM). The post-execution transaction has no signer, pays no fees, uses no gas from the block, and can't be submitted through `eth_sendRawTransaction`.
+
+* A block contains at most one `0x7D` transaction, and it's always the last transaction of the block.
+* A block has no `0x7D` transaction when the sequencer assigns no rebates in it. Sequencers issue rebates only after their operator opts in to SDM, and Unichain is the first chain to adopt it.
+* Transaction pool interfaces don't change, because post-execution transactions don't propagate through public transaction gossip.
+
+`eth_getTransactionByHash` and `eth_getBlockByNumber` with full transaction objects return a post-execution transaction with only these fields, plus the usual `blockHash`, `blockNumber`, and `transactionIndex`:
+
+| Field | Value |
+| --- | --- |
+| `type` | `0x7D` |
+| `hash` | The transaction hash |
+| `from` | `0x0000000000000000000000000000000000000000` |
+| `gas` | `0` |
+| `value` | `0` |
+| `input` | The payload in Recursive Length Prefix (RLP) encoding, which lists the rebated transactions and their gas refunds |
+
+The `nonce`, `chainId`, `to`, `gasPrice`, `maxFeePerGas`, `maxPriorityFeePerGas`, `accessList`, and signature fields are absent, not zero. A decoder that requires them, or that rejects unknown transaction types, can fail on a block that ends in a `0x7D` transaction.
+
+The post-execution transaction has its own receipt, of type `0x7D`:
+
+* `gasUsed`, `effectiveGasPrice`, `l1Fee`, `l1GasUsed`, and `blobGasUsed` are `0`.
+* `cumulativeGasUsed` equals the `cumulativeGasUsed` of the preceding receipt.
+* The block-level L1 fee fields, such as `l1GasPrice` and `l1BlobBaseFee`, match every other receipt in the block.
+* `opGasRefund` is absent or `null`.
+
+viem 2.58.4 and later format the `opGasRefund` receipt field but don't yet type transaction type `0x7D`.
+
+## Gas rebates and the `opGasRefund` receipt field
+
+From Lagoon, the JSON-RPC receipts of standard transactions carry an `opGasRefund` field: the gas the sequencer rebated to the transaction, or `null` when the block has no rebates or the transaction got none. `eth_getTransactionReceipt` and `eth_getBlockReceipts` return the field.
+
+A receipt's `gasUsed` already reports the charged gas: the gas the EVM measured minus `opGasRefund`. The block's `gasUsed` is the sum of those charged amounts. The sequencer settles the rebate inside the same transaction by crediting the sender and debiting the fee recipients, without a separate receipt.
+
+* `opGasRefund` is a JSON-RPC field only. It isn't part of the receipt's RLP encoding or the receipts trie, so tooling that ignores unknown receipt fields keeps working.
+* To compare `gasUsed` with gas you meter yourself, for example in a simulation or a trace, add `opGasRefund` back.
+
+## Interop between Optimism and Unichain
+
+Lagoon pairs Optimism Mainnet with Unichain Mainnet, and Optimism Sepolia Testnet with Unichain Sepolia Testnet, so that each chain can execute messages initiated on the other. Ink activates Lagoon without interop.
+
+On the four paired networks, block safety now depends on both chains:
+
+* A block becomes `safe` only once every message it depends on from the other chain has reached the same safety level.
+* `safe` and `finalized` advance together on both chains of a pair. When the safe head lags on one chain, for example because its batcher stops posting to L1, `safe` and `finalized` stop advancing on both chains, including for blocks with no cross-chain messages.
+* `latest` keeps advancing on both chains while the safe head lags. Code that waits for `safe` or `finalized`, such as crediting deposits at `finalized`, waits until both chains catch up.
+* A transaction whose cross-chain message turns out to be invalid is dropped from the transaction pool and isn't included in a block.
+
+To send messages and ETH between the two chains, see Optimism's [interop explainer](https://docs.optimism.io/op-stack/interop/explainer) and its guide to [message expiration](https://docs.optimism.io/app-developers/guides/interoperability/message-expiration).
+
+## BLS12-381 precompile input limits
+
+Lagoon lowers the maximum input sizes of three BLS12-381 precompiles. A call with a larger input fails.
+
+| Precompile | Before Lagoon | From Lagoon |
+| --- | --- | --- |
+| `BLS12-381 G1 MSM` | 288,960 bytes (1,806 pairs) | 130,720 bytes (817 pairs) |
+| `BLS12-381 G2 MSM` | 278,784 bytes (968 pairs) | 130,752 bytes (454 pairs) |
+| `BLS12-381 Pairing` | 156,672 bytes (408 pairs) | 130,560 bytes (340 pairs) |
+
+The other precompile input limits don't change.
+
+## The Lagoon activation block
+
+The Lagoon activation block is the first block with a timestamp at or after `lagoon_time`, and it contains only deposit transactions. User transactions submitted around the activation time go into the following blocks.
+
+The activation block holds the L1 attributes deposit, any user deposits from L1, and the upgrade transactions, which deploy new predeploy implementations and switch the predeploys to them:
+
+* On Ink Mainnet, 29 upgrade transactions.
+* On Optimism and Unichain, 31 upgrade transactions: the same 29, plus one that turns on interop and one that funds the `ETHLiquidity` predeploy.
+
+The activation block's gas limit is raised to fit the upgrade transactions.
+
+## Re-prove withdrawals from Optimism and Unichain
+
+An L1 contract upgrade before Lagoon moves Optimism and Unichain onto shared dispute contracts, and it invalidates every withdrawal that is proven but not yet finalized. Prove such a withdrawal again after the migration, then wait the proof maturity delay again, counted from the new proof.
+
+| Network | L1 migration |
+| --- | --- |
+| Optimism Sepolia Testnet, Unichain Sepolia Testnet | December 8, 2026 |
+| Optimism Mainnet, Unichain Mainnet | December 14, 2026, pending Optimism Governance approval |
+
+* A withdrawal finalized before the migration, or started after it, is not affected.
+* Ink withdrawals are not affected.
+* The respected dispute game type doesn't change. The move to ZK proofs that was planned after Lagoon is postponed.
+
+Withdrawal tooling for Optimism and Unichain needs these changes after the migration:
+
+* Read the dispute game factory from `OptimismPortal2.disputeGameFactory()` instead of a stored address, and prove against super-root games on the shared factory, using `rootClaimByChainId(uint256)` for the chain's output root.
+* With viem, upgrade to 2.58.4 or later, and stop passing a hardcoded `disputeGameFactoryAddress` to the withdrawal actions.
+* Read `proofMaturityDelaySeconds()` from `OptimismPortal2` and `disputeGameFinalityDelaySeconds()` from the `AnchorStateRegistry` instead of assuming fixed delays. Each chain can now change these delays within set bounds, and a change applies to withdrawals that are already proven.
+
+## Check that a node is ready for Lagoon
+
+A node that runs a Lagoon release reports Lagoon as its next fork in [`eth_config`](https://eips.ethereum.org/EIPS/eip-7910). Before activation, `next.activationTime` returns the network's `lagoon_time`:
+
+```shell cURL
+curl -s -X POST YOUR_CHAINSTACK_ENDPOINT \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_config","params":[]}' | jq '.result.next.activationTime'
+```
+
+On an Optimism Sepolia Testnet node, the command prints:
+
+```text Output
+1796918401
+```
+
+## Additional resources
+
+* [Upgrade 22 notice](https://docs.optimism.io/notices/upgrade-22) — Optimism's schedule, contract changes, and actions for node operators and app developers
+* [Lagoon specification](https://specs.optimism.io/protocol/lagoon/overview.html) and the [post-execution transaction specification](https://specs.optimism.io/protocol/lagoon/post-exec.html)
+* [Sequencer Defined Metering](https://docs.optimism.io/op-stack/features/sdm) — how gas rebates are committed and settled
+* [Optimism tooling](/docs/optimism-tooling), [Unichain tooling](/docs/unichain-tooling), and [Ink tooling](/docs/ink-tooling)
+* [Subblocks on Optimism](/docs/flashblocks-on-optimism)
