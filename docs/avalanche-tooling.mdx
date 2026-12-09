@@ -435,21 +435,30 @@ Interact with the X-Chain through your Avalanche nodes using JSON-RPC API.
 
 Use [curl](https://curl.haxx.se) or [Postman](https://www.getpostman.com) to invoke Avalanche X-Chain API methods.
 
-Example below demonstrates how to get AVAX balance of an address through your Avalanche node HTTPS endpoint on the X-Chain mainnet:
+The X-Chain holds assets as unspent transaction outputs (UTXOs), and an address's balance is the sum of the UTXOs it controls. `avm.getUTXOs` lists them. AvalancheGo v1.15.4 removes the `avm.getBalance` and `avm.getAllBalances` shortcuts.
+
+This example lists the UTXOs of an address through your Avalanche node HTTPS endpoint on the X-Chain mainnet:
 
 <CodeGroup>
   ```bash Curl
   curl -X POST --data '{
     "jsonrpc":"2.0",
     "id"     : 1,
-    "method" :"avm.getBalance",
+    "method" :"avm.getUTXOs",
     "params" :{
-        "address":"X-avax1slt2dhfu6a6qezcn5sgtagumq8ag8we75f84sw",
-        "assetID": "FvwEAhmxKfeiG8SnEvq42hc6whRyY3EFYAvebMqDNDGCgxN5Z"
+        "addresses": ["X-avax1slt2dhfu6a6qezcn5sgtagumq8ag8we75f84sw"],
+        "limit": 1,
+        "encoding": "hex"
     }
   }' -H 'content-type:application/json;' YOUR_CHAINSTACK_ENDPOINT
   ```
 </CodeGroup>
+
+Each UTXO comes back hex-encoded. To read the next page, pass the returned `endIndex` as `startIndex`:
+
+```json Response
+{"jsonrpc":"2.0","result":{"numFetched":"1","utxos":["0x0000ac3440f7372a14eccaf02ae0b7f5fe6ebb645e1c336c1d9f8d3e3676aa3fa0610000000021e67317cbc4be2aeb00677ad6462778a8f52274b9d605df2591b23027a87dff0000000700000000008954400000000000000000000000010000000187d6a6dd3cd7740c8b13a410bea39b01fa83bb3eda8f78e9"],"endIndex":{"address":"X-avax1slt2dhfu6a6qezcn5sgtagumq8ag8we75f84sw","utxo":"dy3b5N7gBfSWxh6WsZGurvLqXxsQdRgTqFW75efa7p7rcvJTr"},"encoding":"hex"},"id":1}
+```
 
 where YOUR\_CHAINSTACK\_ENDPOINT is your node HTTPS endpoint protected either with the key or password
 
@@ -463,11 +472,11 @@ where YOUR\_CHAINSTACK\_ENDPOINT is your node HTTPS endpoint protected either wi
 
 2. Create a chain API client with your node's base endpoint and authenticate with the username and password from your node's [access and credentials](/docs/manage-your-node#view-node-access-and-credentials). AvalancheJS appends the chain path, such as `/ext/bc/X`, to the base endpoint, so pass the endpoint without the auth token.
 
-Example to get the AVAX balance of an address on the X-Chain Mainnet:
+Example to get the balances of an address on the X-Chain Mainnet by adding up its UTXOs, which AvalancheJS decodes:
 
 <CodeGroup>
   ```javascript JavaScript
-  import { avm } from "@avalabs/avalanchejs";
+  import { avm, TransferOutput } from "@avalabs/avalanchejs";
 
   const BASE_ENDPOINT = "https://avalanche-mainnet.core.chainstack.com";
   const USERNAME = "YOUR_USERNAME";
@@ -479,12 +488,34 @@ Example to get the AVAX balance of an address on the X-Chain Mainnet:
   });
 
   const main = async () => {
-    const balances = await xchain.getAllBalances({
-      address: "X-avax1k30tskunzxr2tmapy8p4y0ujn2802yr3743679",
-    });
-    console.log(balances);
+    const address = "X-avax1k30tskunzxr2tmapy8p4y0ujn2802yr3743679";
+    const limit = 1024;
+    const balances = {};
+    let startIndex;
+
+    // Page through the address's UTXOs and add up the fungible amounts per asset.
+    while (true) {
+      const page = await xchain.getUTXOs({ addresses: [address], limit, startIndex });
+      for (const utxo of page.utxos) {
+        if (!(utxo.output instanceof TransferOutput)) continue; // skip NFT and other outputs
+        const assetId = utxo.assetId.toString();
+        balances[assetId] = (balances[assetId] ?? 0n) + utxo.output.amount();
+      }
+      if (page.utxos.length < limit) break;
+      startIndex = page.endIndex;
+    }
+
+    for (const [assetId, amount] of Object.entries(balances)) {
+      console.log(assetId, amount.toString());
+    }
   };
 
   main();
   ```
 </CodeGroup>
+
+```text Output
+FvwEAhmxKfeiG8SnEvq42hc6whRyY3EFYAvebMqDNDGCgxN5Z 2000000
+```
+
+`FvwEAhmxKfeiG8SnEvq42hc6whRyY3EFYAvebMqDNDGCgxN5Z` is the AVAX asset ID on the X-Chain, and amounts are in nAVAX, so the address holds 0.002 AVAX.
