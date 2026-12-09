@@ -10,7 +10,7 @@ Hyperliquid uses two distinct signing mechanisms with different chain IDs and pu
 | Type | Chain ID | Domain | Purpose |
 |------|----------|--------|---------|  
 | **L1 Actions** | 1337 | "Exchange" | Trading operations: order, cancel, cancelByCloid, modify, batchModify, scheduleCancel, updateLeverage, updateIsolatedMargin, vaultTransfer, subAccountTransfer |
-| **User-Signed** | 0x66eee | "HyperliquidSignTransaction" | Administrative operations: approveAgent, usdSend, spotSend, usdClassTransfer, withdraw, approveBuilderFee, tokenDelegate |
+| **User-Signed** | The action's `signatureChainId` (any chain) | "HyperliquidSignTransaction" | Administrative operations: approveAgent, usdSend, spotSend, usdClassTransfer, withdraw3, approveBuilderFee, tokenDelegate |
 
 Unlike info endpoints that can be queried without authentication, exchange endpoints require cryptographic signatures to ensure security and prevent unauthorized access.
 
@@ -19,7 +19,7 @@ See also the [Hyperliquid API reference](/reference/hyperliquid-getting-started)
 </Note>
 
 <Warning>
-Exchange endpoints will not work without proper signatures. The Hyperliquid Python SDK v0.18.0+ handles signing complexity internally.
+Exchange endpoints will not work without proper signatures. The Hyperliquid Python SDK handles signing internally.
 </Warning>
 
 ## Types of signatures
@@ -35,7 +35,7 @@ L1 actions use a **phantom agent** construction - a temporary signing identity c
 ### 2. User-Signed actions (Administrative operations)
 
 User-signed actions use direct EIP-712 signing without phantom agent abstraction:
-- **Chain ID**: 0x66eee (421614 in decimal)
+- **Chain ID**: Equals the action's `signatureChainId`, which can be any chain, for example `0xa4b1` (Arbitrum One). The Python SDK uses `0x66eee` (421614, Arbitrum Sepolia)
 - **Domain**: "HyperliquidSignTransaction"
 - **Serialization**: Direct JSON structure
 - **Implementation guide**: [User-signed actions guide](/docs/hyperliquid-user-signed-actions)
@@ -54,7 +54,7 @@ A cryptographic construct (not a real wallet) used for L1 actions:
 A separate keypair authorized to sign L1 actions on behalf of your account:
 - **Stateless**: No funds or positions
 - **Nonce isolation**: Independent nonce tracking
-- **Limited scope**: Can only sign L1 actions, not transfers
+- **Limited scope**: Signs L1 actions, including `agentSendAsset` (moves assets within the master account) and `cDeposit2` (staking deposit); can't sign user-signed transfers or withdrawals
 - **Approved via**: User-signed action ([`approveAgent`](/reference/hyperliquid-exchange-approve-agent))
 
 ### Signature components
@@ -80,7 +80,7 @@ L1 Actions → Phantom Agent → ChainId 1337
                 ↑
            Agent Wallet (approved via user-signed)
                 ↑
-User-Signed → Direct EIP-712 → ChainId 0x66eee
+User-Signed → Direct EIP-712 → ChainId = signatureChainId
 ```
 
 ## Authentication flow
@@ -121,14 +121,14 @@ These actions use phantom agent construction with msgpack serialization.
 | `updateIsolatedMargin` | Manage isolated margin | Position Management |
 | `vaultTransfer` | Transfer between vault accounts | Internal Transfers |
 | `subAccountTransfer` | Transfer between sub-accounts | Internal Transfers |
-| `noop` | No operation (for testing signatures) | Utility |
+| `noop` | Marks the nonce as used and does nothing else | Utility |
 
 <Note>
 For implementation details and code examples, see the [L1 Action signing guide](/docs/hyperliquid-l1-action-signing).
 </Note>
 
-### User-Signed Actions (Chain ID: 0x66eee)
-These actions use direct EIP-712 signing with JSON structure.
+### User-Signed Actions (chain ID: signatureChainId)
+These actions use direct EIP-712 signing with JSON structure. The domain `chainId` equals the action's `signatureChainId`.
 
 | Action | Description | Category |
 |--------|-------------|----------|
@@ -136,9 +136,9 @@ These actions use direct EIP-712 signing with JSON structure.
 | `usdSend` | Transfer USDC between accounts | Fund Transfers |
 | `spotSend` | Transfer spot tokens | Fund Transfers |
 | `usdClassTransfer` | Transfer between USD classes | Fund Transfers |
-| `withdraw` | Withdraw funds to Layer 1 | Withdrawals |
+| `withdraw3` | Withdraw USDC to Arbitrum through the legacy bridge, which Hyperliquid has deprecated in favor of native USDC through CCTP | Withdrawals |
 | `approveBuilderFee` | Approve builder fee structures | Advanced |
-| `tokenDelegate` | Delegate token voting rights | Advanced |
+| `tokenDelegate` | Delegate or undelegate staked HYPE to a validator | Advanced |
 
 <Note>
 For implementation details and code examples, see the [User-signed actions guide](/docs/hyperliquid-user-signed-actions).
@@ -149,10 +149,10 @@ For implementation details and code examples, see the [User-signed actions guide
 ### Wrong chain ID
 
 **Error**: Signature verification failed  
-**Cause**: Using incorrect chain ID (especially using Arbitrum's 42161)  
+**Cause**: The EIP-712 domain uses the wrong chain ID  
 **Solution**: 
 - L1 actions: Use Chain ID **1337** (NOT 42161)
-- User-signed: Use Chain ID **0x66eee** (421614 in decimal)
+- User-signed: Use the chain ID in the action's `signatureChainId`, for example 42161 for `0xa4b1`
 
 ### Invalid nonce
 
@@ -170,11 +170,11 @@ For implementation details and code examples, see the [User-signed actions guide
 
 ### Agent issues
 
-**Error**: Agent not approved / Agent already exists  
-**Cause**: Using unapproved agent or duplicate agent name  
+**Error**: `User or API Wallet 0x... does not exist`, or a previously approved agent stops working  
+**Cause**: The agent was never approved, or a later `approveAgent` with the same name replaced it  
 **Solution**: 
 - Approve agent first with `exchange.approve_agent()` 
-- Use unique agent names for each bot/integration
+- Use a distinct agent name for each bot or integration; approving an existing name replaces that agent
 
 ### Invalid action format
 
@@ -209,7 +209,7 @@ The official SDKs handle all signing complexity internally, including phantom ag
 
 ### Python SDK
 - **Repository**: [hyperliquid-python-sdk](https://github.com/hyperliquid-dex/hyperliquid-python-sdk)
-- **Version**: v0.18.0+ required
+- **Latest version**: 0.24.1
 - **Features**: 
   - Automatic phantom agent construction for L1 actions
   - Built-in wrapper functions for all user-signed actions
@@ -232,12 +232,12 @@ pip install hyperliquid-python-sdk
 **Rust:**
 ```toml
 [dependencies]
-hyperliquid-rust-sdk = "0.3"
+hyperliquid_rust_sdk = "0.6.0"
 ```
 
 ## Testing your implementation
 
-1. **Start with testnet**: Use `https://api.hyperliquid-testnet.xyz` for testing or connect to a [reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/)
+1. **Start with testnet**: Send signed actions to `https://api.hyperliquid-testnet.xyz` for testing. Chainstack nodes don't serve `/exchange`; a [Chainstack Hyperliquid endpoint](https://chainstack.com/build-better-with-hyperliquid/) serves the `/info` reads you use to check results
 2. **Verify signatures locally**: Ensure your signatures are properly formatted before sending
 3. **Use small amounts**: Test with minimal amounts when moving to mainnet
 4. **Monitor rate limits**: Respect API rate limits to avoid being blocked
@@ -264,5 +264,5 @@ hyperliquid-rust-sdk = "0.3"
 - **Info endpoints** don't require signatures and can be accessed directly
 - **Exchange endpoints** require appropriate signing based on the action type
 - **L1 actions** use phantom agent construction with Chain ID 1337
-- **User-signed actions** use direct EIP-712 signing with Chain ID 0x66eee
-- **Agent wallets** can only perform L1 actions, not transfers or withdrawals
+- **User-signed actions** use direct EIP-712 signing with the chain ID in the action's `signatureChainId`
+- **Agent wallets** sign L1 actions, including `agentSendAsset` and `cDeposit2`, but not user-signed transfers or withdrawals

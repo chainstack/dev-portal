@@ -1,6 +1,6 @@
 ---
 title: "Hyperliquid: User-signed actions with Python SDK"
-description: Execute user-signed L1 actions on Hyperliquid HyperCore using the Python SDK for order placement, transfers, and withdrawals through Chainstack nodes.
+description: Sign Hyperliquid user-signed actions such as agent approval, USDC transfers, and withdrawals with the Python SDK and TypeScript, including the EIP-712 domain and signatureChainId rules.
 ---
 
 ## Technical overview
@@ -8,16 +8,16 @@ description: Execute user-signed L1 actions on Hyperliquid HyperCore using the P
 User-signed actions use **direct EIP-712 signing** without phantom agent abstraction. These are used for administrative operations like approving agents, transferring funds, and managing withdrawals.
 
 <Note>
-The Hyperliquid Python SDK v0.18.0+ provides wrapper functions for all user-signed actions, handling the EIP-712 complexity internally.
+The Hyperliquid Python SDK provides wrapper functions for the user-signed actions and handles the EIP-712 details internally. The examples on this page use SDK 0.24.1.
 </Note>
 
-Connect to a [reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) to get started with user-signed actions.
+User-signed actions go to Hyperliquid's `/exchange` endpoint (`api.hyperliquid.xyz` on mainnet), which Chainstack nodes don't serve. A [Chainstack Hyperliquid endpoint](https://chainstack.com/build-better-with-hyperliquid/) serves the `/info` reads you use to check the results, such as `clearinghouseState`, `spotClearinghouseState`, and `extraAgents`.
 
 ## Key characteristics
 
 | Property | Value |
 |----------|-------|
-| **Chain ID** | 0x66eee (421614 in decimal) |
+| **Chain ID** | The action's `signatureChainId`, which can be any chain, for example `0xa4b1` (Arbitrum One). The Python SDK uses `0x66eee` (421614, Arbitrum Sepolia) |
 | **Domain name** | "HyperliquidSignTransaction" |
 | **Version** | "1" |
 | **Serialization** | Direct JSON structure |
@@ -30,7 +30,7 @@ Agent wallets are separate keypairs authorized to sign L1 actions on behalf of y
 ### Properties
 - **Stateless** — No funds or positions held
 - **Nonce isolation** — Independent nonce tracking from master account
-- **Limited scope** — Can only sign L1 actions, not transfers or withdrawals
+- **Limited scope** — Signs L1 actions, including the agent variants `agentSendAsset` (moves the master's assets between its own perp DEXes and spot; the destination must be the master account) and `cDeposit2` (deposits into staking). Agents can't sign user-signed transfers, withdrawals, or agent approvals
 - **Revocable** — Can be revoked by the master account
 
 ### Use cases
@@ -47,26 +47,28 @@ Each action has its own signing wrapper function, but all use `sign_user_signed_
 | `approveAgent` | `sign_agent()` | Authorize agent wallet |
 | `usdSend` | `sign_usd_transfer_action()` | Transfer USDC |
 | `spotSend` | `sign_spot_transfer_action()` | Transfer spot tokens |
-| `withdraw` | `sign_withdraw_from_bridge_action()` | Withdraw to L1 |
+| `withdraw3` | `sign_withdraw_from_bridge_action()` | Withdraw USDC to Arbitrum through the legacy bridge |
 | `approveBuilderFee` | `sign_approve_builder_fee()` | Approve builder fees |
 | `usdClassTransfer` | `sign_usd_class_transfer_action()` | Transfer between classes |
 | `tokenDelegate` | `sign_token_delegate_action()` | Delegate tokens |
 
 ## Complete agent approval example
 
-This example shows how to create and approve an agent wallet:
+This example creates and approves an agent wallet on Hyperliquid testnet. Switch `BASE_URL` to `constants.MAINNET_API_URL` once the flow works on testnet.
 
 ```python
 #!/usr/bin/env python3
 """
-User-Signed Action Example - Agent Approval using SDK
-SDK v0.18.0+
+User-signed action example: agent approval with the SDK on testnet
+Hyperliquid Python SDK 0.24.1
 """
 
 from hyperliquid.exchange import Exchange
 from hyperliquid.utils import constants
 from eth_account import Account
 import json
+
+BASE_URL = constants.TESTNET_API_URL
 
 def main():
     # Load configuration
@@ -79,7 +81,7 @@ def main():
     # Initialize exchange
     exchange = Exchange(
         wallet=master_wallet,
-        base_url=constants.MAINNET_API_URL
+        base_url=BASE_URL
     )
     
     # Create and approve agent using SDK's built-in method
@@ -93,7 +95,6 @@ def main():
         agent_wallet = Account.from_key(agent_key)
         print(f"✓ Agent approved successfully!")
         print(f"  Agent address: {agent_wallet.address}")
-        print(f"  Agent key: {agent_key}")
         
         # Save agent credentials
         with open('agent.json', 'w') as f:
@@ -106,7 +107,7 @@ def main():
         # Now agent can sign L1 actions for master
         agent_exchange = Exchange(
             wallet=agent_wallet,
-            base_url=constants.MAINNET_API_URL,
+            base_url=BASE_URL,
             account_address=master_wallet.address  # Target master's account
         )
         print(f"\nAgent ready to sign L1 actions for {master_wallet.address}")
@@ -117,7 +118,7 @@ if __name__ == "__main__":
 
 ## Using an approved agent
 
-Once an agent is approved, it can perform L1 actions on behalf of the master:
+Once an agent is approved, it can perform L1 actions on behalf of the master. The agent signs on the same network it was approved on, testnet in this example:
 
 ```python
 # Load agent credentials
@@ -130,17 +131,18 @@ agent_wallet = Account.from_key(agent_config['agent_private_key'])
 # Note: account_address points to master's account
 agent_exchange = Exchange(
     wallet=agent_wallet,
-    base_url=constants.MAINNET_API_URL,
+    base_url=constants.TESTNET_API_URL,
     account_address=agent_config['master_address']
 )
 
-# Agent can now place orders for master account
+# Agent places a post-only (ALO) buy far below the market for the master account.
+# The price is illustrative: the order rests on the book or is rejected, never takes liquidity.
 order_result = agent_exchange.order(
-    coin="BTC",
+    name="BTC",
     is_buy=True,
-    sz=0.01,
-    limit_px=50000,
-    order_type={"limit": {"tif": "Gtc"}},
+    sz=0.001,
+    limit_px=30000,
+    order_type={"limit": {"tif": "Alo"}},
     reduce_only=False
 )
 ```
@@ -154,10 +156,10 @@ from hyperliquid.exchange import Exchange
 from hyperliquid.utils import constants
 from eth_account import Account
 
-# Initialize exchange
+# Initialize exchange (testnet)
 exchange = Exchange(
     wallet=wallet,
-    base_url=constants.MAINNET_API_URL
+    base_url=constants.TESTNET_API_URL
 )
 
 # Transfer 100 USDC to another address
@@ -171,13 +173,13 @@ print(f"Transfer result: {result}")
 
 ## Withdrawal example
 
-Withdraw funds to Layer 1:
+`withdraw_from_bridge` signs a `withdraw3` action, which withdraws USDC from HyperCore to Arbitrum through the legacy Arbitrum bridge. Hyperliquid has deprecated the legacy bridge in favor of native USDC through Circle's Cross-Chain Transfer Protocol (CCTP), which supports more chains; see the [Hyperliquid USDC documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/usdc).
 
 ```python
-# Withdraw 50 USDC to Arbitrum
-result = exchange.withdraw(
+# Withdraw 50 USDC to an Arbitrum address through the legacy bridge
+result = exchange.withdraw_from_bridge(
     amount=50.0,
-    destination="0x..."  # L1 address
+    destination="0x..."  # Arbitrum address
 )
 
 print(f"Withdrawal initiated: {result}")
@@ -227,18 +229,20 @@ message = {
 
 ### Domain configuration
 
-All user-signed actions use this domain:
+All user-signed actions use the `HyperliquidSignTransaction` domain. The domain `chainId` must equal the action's `signatureChainId`, which can be any chain: the official examples use `0xa4b1` (Arbitrum One), and the Python SDK sets `0x66eee` (421614, Arbitrum Sepolia). The `hyperliquidChain` field (`Mainnet` or `Testnet`) selects the Hyperliquid network and prevents replay across networks.
 
 ```python
 domain = {
     "name": "HyperliquidSignTransaction",
     "version": "1",
-    "chainId": 0x66eee,  # 421614 in decimal
+    "chainId": int(action["signatureChainId"], 16),  # must match signatureChainId
     "verifyingContract": "0x0000000000000000000000000000000000000000"
 }
 ```
 
 ## TypeScript implementation
+
+The signer sets the domain `chainId` from the action's `signatureChainId`, and the request body carries the same action:
 
 ```typescript
 import { ethers } from 'ethers';
@@ -246,21 +250,21 @@ import { ethers } from 'ethers';
 async function signUserAction(
   privateKey: string,
   primaryType: string,
-  types: any,
-  message: any
+  types: Record<string, { name: string; type: string }[]>,
+  message: Record<string, unknown>,
+  signatureChainId: string
 ): Promise<{ r: string; s: string; v: number }> {
-  
-  // Domain for user-signed actions
+  // The domain chainId must equal the action's signatureChainId
   const domain = {
     name: 'HyperliquidSignTransaction',
     version: '1',
-    chainId: 0x66eee,  // User-signed always use this
+    chainId: Number(signatureChainId),
     verifyingContract: '0x0000000000000000000000000000000000000000'
   };
-  
+
   const wallet = new ethers.Wallet(privateKey);
   const signature = await wallet.signTypedData(domain, types, message);
-  
+
   const { r, s, v } = ethers.Signature.from(signature);
   return { r, s, v };
 }
@@ -269,7 +273,9 @@ async function signUserAction(
 async function approveAgent(
   privateKey: string,
   agentAddress: string,
-  agentName: string
+  agentName: string,
+  signatureChainId = '0xa4b1',
+  nonce = Date.now()
 ) {
   const types = {
     'HyperliquidTransaction:ApproveAgent': [
@@ -279,22 +285,30 @@ async function approveAgent(
       { name: 'nonce', type: 'uint64' }
     ]
   };
-  
-  const message = {
+
+  const action = {
+    type: 'approveAgent',
+    signatureChainId,
     hyperliquidChain: 'Mainnet',
-    agentAddress: agentAddress,
-    agentName: agentName,
-    nonce: Date.now()
+    agentAddress: agentAddress.toLowerCase(),
+    agentName,
+    nonce
   };
-  
-  return await signUserAction(
+
+  const signature = await signUserAction(
     privateKey,
     'HyperliquidTransaction:ApproveAgent',
     types,
-    message
+    action,
+    signatureChainId
   );
+
+  // POST { action, nonce, signature } to https://api.hyperliquid.xyz/exchange
+  return { action, nonce, signature };
 }
 ```
+
+`signTypedData` signs only the fields listed in `types`, so the extra `type` and `signatureChainId` keys in `action` don't change the signature. With `signatureChainId` set to `0x66eee`, this function returns the same signature as the Python SDK's `sign_agent` for the same action and nonce.
 
 ## Agent architecture diagram
 
@@ -304,7 +318,7 @@ graph TD
     A -->|holds funds| C[Positions & Balances]
     B -->|signs L1 actions| D[Trading Operations]
     D -->|affects| C
-    B -.->|cannot sign| E[Transfers/Withdrawals]
+    B -.->|cannot sign| E[User-signed transfers and withdrawals]
     A -->|can sign| E
 ```
 
@@ -320,13 +334,17 @@ graph TD
 </Check>
 
 <Warning>
-**Critical limitations**
-- Agents CANNOT transfer funds
-- Agents CANNOT withdraw to L1
-- Agents CANNOT approve other agents
-- Agents CAN place and cancel orders
-- Agents CAN modify leverage
+Agents can't sign user-signed actions, so they can't send funds to other addresses, withdraw, or approve other agents.
 </Warning>
+
+What an agent wallet can and can't sign:
+
+- Orders, cancels, and modifications — yes
+- Leverage and isolated margin changes — yes
+- `agentSendAsset` — yes; moves the master's assets between its own perp DEXes and spot, and the destination must be the master account
+- `cDeposit2` — yes; deposits into staking
+- `usdSend`, `spotSend`, `sendAsset`, `withdraw3` — no
+- `approveAgent` — no
 
 ## Common use cases
 
@@ -360,6 +378,8 @@ strategies = [
     {"name": "momentum", "description": "Trend follower"}
 ]
 
+# Each agent needs a distinct name: approving a name that already exists
+# replaces the agent registered under that name
 agents = {}
 for strategy in strategies:
     result, agent_key = exchange.approve_agent(strategy["name"])
@@ -372,12 +392,13 @@ for strategy in strategies:
 
 ### Common errors
 
-| Error | Cause | Solution |
+A wrong signature doesn't produce a specific error. Hyperliquid recovers a different signer address from it and returns an error such as `User or API Wallet 0x... does not exist`, where the address changes with the input.
+
+| Symptom | Cause | Solution |
 |-------|-------|----------|
-| "Invalid chain ID" | Using wrong chain ID | Use 0x66eee for user-signed |
-| "Agent already exists" | Duplicate agent name | Use unique agent names |
-| "Insufficient funds" | Not enough balance | Check account balance |
-| "Invalid signature" | Wrong signing method | Use proper EIP-712 structure |
+| `User or API Wallet 0x... does not exist` with a changing address | The domain `chainId` differs from the action's `signatureChainId`, or the signed fields differ from the action you send | Sign with `chainId` equal to `signatureChainId` and send exactly the action you signed |
+| A previously approved agent stops working | An `approveAgent` with the same name, or a second unnamed agent, replaced it | Give each agent a distinct name |
+| Transfer fails for lack of balance | Not enough balance | Check the account balance |
 
 ### Example error handling
 
@@ -387,14 +408,15 @@ try:
     if result.get('status') == 'ok':
         print("Agent approved successfully")
     else:
-        print(f"Error: {result.get('response', {}).get('error', 'Unknown error')}")
+        # On failure, the response field carries the error message as a string
+        print(f"Error: {result.get('response')}")
 except Exception as e:
     print(f"Failed to approve agent: {e}")
 ```
 
 ## Summary
 
-User-signed actions handle administrative operations on Hyperliquid. They use direct EIP-712 signing with chain ID 0x66eee. The SDK's wrapper functions make it easy to approve agents, transfer funds, and manage your account securely.
+User-signed actions handle administrative operations on Hyperliquid. They use direct EIP-712 signing with the `HyperliquidSignTransaction` domain, whose `chainId` equals the action's `signatureChainId`. The SDK's wrapper functions approve agents, transfer funds, and withdraw for you.
 
 ## Related resources
 
