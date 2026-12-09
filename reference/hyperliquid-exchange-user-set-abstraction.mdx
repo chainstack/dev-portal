@@ -12,7 +12,7 @@ You can only use this endpoint on the official Hyperliquid public API. It is not
 This endpoint requires signature authentication. See our comprehensive [Authentication via Signatures guide](/docs/hyperliquid-authentication-guide) for implementation details.
 </Note>
 
-Sets the user's account abstraction configuration. This controls how the user's account interacts with the unified account system.
+Sets a user's account abstraction mode: `disabled`, `unifiedAccount`, or `portfolioMargin`. The user signs it as an EIP-712 user-signed action and can set the mode for a sub-account. To read the current mode, call [userAbstraction](/reference/hyperliquid-info-user-abstraction). For the agent-signed version, see [agentSetAbstraction](/reference/hyperliquid-exchange-agent-set-abstraction).
 
 <Visibility for="humans">
 <Check>
@@ -29,14 +29,14 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 ### Required parameters
 
 * `action` (object, required) — The action object containing:
-  * `type` (string) — Must be `"userSetAbstraction"`
-  * `abstraction` (object) — Abstraction configuration
-* `nonce` (number, required) — Current timestamp in milliseconds (must be recent)
+  * `type` (string) — `"userSetAbstraction"`
+  * `hyperliquidChain` (string) — `"Mainnet"` or `"Testnet"`
+  * `signatureChainId` (string) — Chain ID used for signing, in hexadecimal format, for example `"0xa4b1"` for Arbitrum
+  * `user` (string) — Address in 42-character hexadecimal format; can be a sub-account of the signer
+  * `abstraction` (string) — Mode to set: `"disabled"`, `"unifiedAccount"`, or `"portfolioMargin"`
+  * `nonce` (number) — Current timestamp in milliseconds; must match the top-level `nonce`
+* `nonce` (number, required) — Current timestamp in milliseconds
 * `signature` (object, required) — EIP-712 signature of the action
-
-### Optional parameters
-
-* `vaultAddress` (string, optional) — Address when trading on behalf of a vault or subaccount
 
 ## Returns
 
@@ -53,8 +53,15 @@ Returns an object with the action status:
 curl -X POST https://api.hyperliquid.xyz/exchange \
   -H "Content-Type: application/json" \
   -d '{
-    "action": {"type": "userSetAbstraction"},
-    "nonce": 1234567890123,
+    "action": {
+      "type": "userSetAbstraction",
+      "hyperliquidChain": "Mainnet",
+      "signatureChainId": "0xa4b1",
+      "user": "0x31ca8395cf837de08b24da3f660e77761dfb974b",
+      "abstraction": "unifiedAccount",
+      "nonce": 1765300000000
+    },
+    "nonce": 1765300000000,
     "signature": {...}
   }'
 ```
@@ -92,7 +99,7 @@ const exchange = new ExchangeClient({ transport, wallet });
 // Set the account abstraction mode for the user
 const result = await exchange.userSetAbstraction({
   user: wallet.address,
-  abstraction: "unifiedAccount", // "dexAbstraction" | "unifiedAccount" | "portfolioMargin" | "disabled"
+  abstraction: "unifiedAccount", // "unifiedAccount" | "portfolioMargin" | "disabled"
 });
 console.log(result);
 ```
@@ -101,7 +108,8 @@ console.log(result);
 
 ## Use case
 
-* **Set user abstraction** — Sets the user's account abstraction configuration. This controls how the user's account interacts with the unified account system.
+* Switching an account or sub-account to unified account or portfolio margin mode
+* Turning account abstraction off with `"disabled"`
 
 <Warning>
 Always ensure your system clock is synchronized. Nonce must be within a reasonable time window of the current server time or the request will be rejected.

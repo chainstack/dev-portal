@@ -12,7 +12,7 @@ You can only use this endpoint on the official Hyperliquid public API. It is not
 This endpoint requires signature authentication. See our comprehensive [Authentication via Signatures guide](/docs/hyperliquid-authentication-guide) for implementation details.
 </Note>
 
-Delegates tokens to a validator for staking on Hyperliquid.
+Delegates staked HYPE to a validator or undelegates it. The user signs it as an EIP-712 user-signed action. A delegation to a validator has a 1-day lockup. To move HYPE into staking first, use [cDeposit](/reference/hyperliquid-exchange-c-deposit).
 
 <Visibility for="humans">
 <Check>
@@ -29,16 +29,15 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 ### Required parameters
 
 * `action` (object, required) — The action object containing:
-  * `type` (string) — Must be `"tokenDelegate"`
-  * `validator` (string) — Validator address to delegate to
-  * `amount` (string) — Amount to delegate
-  * `isUndelegate` (boolean) — True to undelegate, false to delegate
-* `nonce` (number, required) — Current timestamp in milliseconds (must be recent)
+  * `type` (string) — `"tokenDelegate"`
+  * `hyperliquidChain` (string) — `"Mainnet"` or `"Testnet"`
+  * `signatureChainId` (string) — Chain ID used for signing, in hexadecimal format, for example `"0xa4b1"` for Arbitrum
+  * `validator` (string) — Validator address in 42-character hexadecimal format
+  * `isUndelegate` (boolean) — `true` to undelegate, `false` to delegate
+  * `wei` (number) — Amount of HYPE in wei. HYPE has 8 decimals, so `100000000` is 1 HYPE
+  * `nonce` (number) — Current timestamp in milliseconds; must match the top-level `nonce`
+* `nonce` (number, required) — Current timestamp in milliseconds
 * `signature` (object, required) — EIP-712 signature of the action
-
-### Optional parameters
-
-* `vaultAddress` (string, optional) — Address when trading on behalf of a vault or subaccount
 
 ## Returns
 
@@ -55,8 +54,16 @@ Returns an object with the action status:
 curl -X POST https://api.hyperliquid.xyz/exchange \
   -H "Content-Type: application/json" \
   -d '{
-    "action": {"type": "tokenDelegate"},
-    "nonce": 1234567890123,
+    "action": {
+      "type": "tokenDelegate",
+      "hyperliquidChain": "Mainnet",
+      "signatureChainId": "0xa4b1",
+      "validator": "0xa82fe73bbd768bc15d1ef2f6142a21ff8bd762ad",
+      "isUndelegate": false,
+      "wei": 100000000,
+      "nonce": 1765300000000
+    },
+    "nonce": 1765300000000,
     "signature": {...}
   }'
 ```
@@ -74,7 +81,7 @@ exchange = Exchange(wallet, constants.MAINNET_API_URL)
 
 # wei is the amount in token units * 1e8; is_undelegate=False delegates.
 result = exchange.token_delegate(
-    validator="0x...",
+    validator="0xa82fe73bbd768bc15d1ef2f6142a21ff8bd762ad",
     wei=1 * 10**8,
     is_undelegate=False,
 )
@@ -94,7 +101,7 @@ const exchange = new ExchangeClient({ transport, wallet });
 
 // wei is the amount in token units * 1e8; isUndelegate: false delegates.
 const result = await exchange.tokenDelegate({
-  validator: "0x...",
+  validator: "0xa82fe73bbd768bc15d1ef2f6142a21ff8bd762ad",
   wei: 1 * 1e8,
   isUndelegate: false,
 });
@@ -105,7 +112,8 @@ console.log(result);
 
 ## Use case
 
-* **Token delegate** — Delegates tokens to a validator for staking on Hyperliquid.
+* Delegating staked HYPE to a validator, or undelegating it, from a wallet or bot
+* Rebalancing stake across validators; get validator addresses from [validatorSummaries](/reference/hyperliquid-info-validator-summaries)
 
 <Warning>
 Always ensure your system clock is synchronized. Nonce must be within a reasonable time window of the current server time or the request will be rejected.
