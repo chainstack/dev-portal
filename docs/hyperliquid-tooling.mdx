@@ -36,36 +36,38 @@ For TypeScript/JavaScript developers, the community-maintained [@nktkas/hyperliq
 Install the SDK:
 
 ```bash
-npm install @nktkas/hyperliquid
+npm install @nktkas/hyperliquid@0.33.3 viem
 ```
 
-Use the SDK:
+Use the SDK. This example runs against Hyperliquid testnet, and the order is a post-only (ALO) buy far below the market: the price is illustrative, and the order either rests on the book or is rejected, never takes liquidity.
 
 <CodeGroup>
 ```typescript TypeScript
 import { InfoClient, ExchangeClient, HttpTransport } from "@nktkas/hyperliquid";
 import { privateKeyToAccount } from "viem/accounts";
 
+// Testnet transport; drop isTestnet for mainnet
+const transport = new HttpTransport({ isTestnet: true });
+
 // Query market data (no authentication required)
-const info = new InfoClient({ transport: new HttpTransport() });
+const info = new InfoClient({ transport });
 const meta = await info.meta();
-console.log(meta);
+
+// Asset indexes differ between mainnet and testnet, so look them up
+const btc = meta.universe.findIndex((asset) => asset.name === "BTC");
 
 // Trading operations (requires authentication)
 const wallet = privateKeyToAccount("0x..."); // viem or ethers account
-const exchange = new ExchangeClient({
-  transport: new HttpTransport(),
-  wallet
-});
+const exchange = new ExchangeClient({ transport, wallet });
 
 const result = await exchange.order({
   orders: [{
-    a: 0,  // Asset index (0 = BTC)
+    a: btc,  // Asset index from meta
     b: true,  // is_buy
-    p: "50000",  // price
+    p: "30000",  // price
     s: "0.001",  // size
     r: false,  // reduce_only
-    t: { limit: { tif: "Gtc" } }
+    t: { limit: { tif: "Alo" } }  // post-only
   }],
   grouping: "na"
 });
