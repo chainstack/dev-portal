@@ -61,10 +61,9 @@ The method returns historical fee data for the specified block range.
 - Use for capacity planning and congestion analysis
 
 **Priority fee insights:**
-- On Hyperliquid, priority fees are currently always zero
-- Percentile data will reflect this zero priority fee structure
-- Transaction ordering is not based on priority fees
-- Focus on base fee analysis for gas price optimization
+- `reward` reports the priority fees paid in each block at the requested percentiles
+- On Hyperliquid mainnet, these tips are often non-zero
+- HyperEVM burns priority fees along with the base fee
 
 ## Usage example
 
@@ -103,19 +102,22 @@ const analyzeFeeHistory = async () => {
     // Analyze gas usage ratios
     const avgGasUsage = feeHistory.gasUsedRatio.reduce((a, b) => a + b, 0) / feeHistory.gasUsedRatio.length;
     
-    // Note: Priority fees are always zero on Hyperliquid
+    // Tips paid at each requested percentile, per block, in gwei
     const priorityFees = feeHistory.reward.map(block => 
       block.map(fee => parseInt(fee, 16) / 1e9)
     );
+    
+    // Median (50th percentile) tip across the sampled blocks
+    const medianTips = priorityFees.map(block => block[1]).sort((a, b) => a - b);
     
     return {
       oldestBlock: parseInt(feeHistory.oldestBlock, 16),
       baseFees: baseFees,
       averageGasUsage: avgGasUsage,
-      priorityFees: priorityFees, // Will be all zeros on Hyperliquid
+      priorityFees: priorityFees,
       recommendation: {
         baseFee: Math.max(...baseFees) * 1.1, // Add 10% buffer
-        priorityFee: 0 // Always zero on Hyperliquid
+        priorityFee: medianTips[Math.floor(medianTips.length / 2)]
       }
     };
   } catch (error) {
@@ -129,7 +131,7 @@ analyzeFeeHistory()
   .then(analysis => {
     console.log('Fee Analysis:', analysis);
     console.log(`Recommended base fee: ${analysis.recommendation.baseFee.toFixed(2)} gwei`);
-    console.log(`Priority fee: ${analysis.recommendation.priorityFee} gwei (always zero on Hyperliquid)`);
+    console.log(`Priority fee: ${analysis.recommendation.priorityFee} gwei`);
   })
   .catch(error => console.error('Error:', error));
 ```
@@ -138,11 +140,10 @@ analyzeFeeHistory()
 
 ### Priority fees
 
-**Important limitation:**
-- Priority fees are always zero on Hyperliquid
-- `eth_maxPriorityFeePerGas` always returns zero
-- Transaction ordering is not based on priority fees
-- Focus on base fee optimization for cost management
+**How tips work on HyperEVM:**
+- Transactions can pay a priority fee, and on mainnet the `reward` values are often non-zero
+- HyperEVM burns priority fees along with the base fee, sending them to the zero address's EVM balance
+- On Chainstack mainnet nodes, `eth_maxPriorityFeePerGas` returns a tip suggested from recent blocks; testnet nodes and the public Hyperliquid RPC return `0x0`
 
 ### Fee optimization
 
@@ -239,5 +240,5 @@ The `eth_feeHistory` method is essential for applications that need to:
 This method provides comprehensive fee market data, enabling cost-effective and efficient transaction management on the Hyperliquid EVM platform.
 
 <Note>
-On Hyperliquid, priority fees are always zero (`eth_maxPriorityFeePerGas` always returns zero). Fee history data reflects past network conditions and may not predict future fees accurately during periods of high volatility. Focus on base fee analysis for gas price optimization.
+On HyperEVM, the `reward` arrays show the priority fees that transactions paid, which are often non-zero on mainnet; HyperEVM burns them along with the base fee. Fee history reflects past network conditions and may not predict future fees during periods of high volatility.
 </Note>
