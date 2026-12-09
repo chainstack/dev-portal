@@ -1,42 +1,76 @@
 ---
 title: "Hyperliquid node configuration and system transactions"
-description: "Chainstack exposes two HyperEVM JSON-RPC paths on every Hyperliquid node, mainnet and testnet: a default path that strips system transactions, and /nanoreth which includes them."
+description: "Chainstack exposes two HyperEVM JSON-RPC paths on every Hyperliquid node, mainnet and testnet: a default path that hides system transactions, and /nanoreth which includes them."
 ---
 
 Every Chainstack Hyperliquid node, on both mainnet and testnet, exposes two HyperEVM JSON-RPC paths on the same endpoint:
 
 | Console label | Path | What it returns |
 | --- | --- | --- |
-| **JSON-RPC API (default)** | `/evm` | hl-node-compliant output; system transactions stripped from block-shaped responses |
-| **JSON-RPC API (with system tx)** | `/nanoreth` | Full nanoreth output; system transactions included in blocks and receipts |
+| **JSON-RPC API (default)** | `/evm` | hl-node-compliant output; system transactions hidden from blocks, receipts, transaction lookups, and logs |
+| **JSON-RPC API (with system tx)** | `/nanoreth` | Full nanoreth output; system transactions included in every response |
 
 You don't pick one at deploy time and there's nothing to enable — both paths exist by default on every node. Append the path you need to your endpoint URL.
 
 ## What system transactions are
 
-System transactions are protocol-generated pseudo-transactions that record HyperCore state changes on the HyperEVM ledger. They have no signing key — the protocol creates them to bridge state between HyperCore and HyperEVM (HYPE deposits and withdrawals, spot token transfers, and similar). They always carry `gasPrice: 0x0` and originate from system addresses:
+System transactions are protocol-generated transactions that deliver HyperCore → HyperEVM transfers on the HyperEVM ledger. When HYPE or a spot token moves from HyperCore to HyperEVM, the protocol adds a system transaction that credits the recipient. No private key signs them.
 
-- `0x2222222222222222222222222222222222222222` — HYPE native token bridge
-- `0x20000000000000000000000000000000000000XX` — per-token bridge contract, where `XX` is the big-endian token index (token 200 → `…00c8`)
+To recognize a system transaction:
+
+- `gasPrice` is `0x0`. This field is the marker to rely on.
+- `from` is the transfer's real `msg.sender`. It's often `0x2222222222222222222222222222222222222222` for HYPE, or `0x20000000000000000000000000000000000000XX` for a spot token, where `XX` is the big-endian token index (token 200 → `…00c8`). Other senders occur: the system transaction in block `0x32f5b1a` comes from `0x6b9e773128f453f5c2c60935ee2de2cbc5390a24`.
 
 For background, see Hyperliquid docs: [HyperCore ↔ HyperEVM transfers](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/hyperevm/hypercore-less-than-greater-than-hyperevm-transfers) and the [nanoreth README](https://github.com/hl-archive-node/nanoreth).
 
 ## How `/evm` and `/nanoreth` differ in practice
 
-All methods are present on both paths; the difference is whether system transactions appear in the response. To compare the two paths yourself, use a block that contains a system transaction, such as `0x202e371` (one HYPE bridge system transaction):
+On `/evm`, the node hides system transactions from block contents, transaction and receipt lookups, and logs, and renumbers the remaining transactions and logs without them. The `debug_*`, `trace_*`, and `ots_*` methods still include system transactions on `/evm`. On `/nanoreth`, system transactions appear in every response.
+
+Block `0x32f5b1a` shows the difference: it holds one system transaction followed by two user transactions.
 
 | Method | `/evm` | `/nanoreth` |
 | --- | --- | --- |
-| `eth_getBlockByNumber` / `eth_getBlockByHash` | transactions array excludes system tx | transactions array includes system tx |
-| `eth_getBlockTransactionCountByNumber` / `ByHash` | count excludes system tx | count includes system tx |
-| `eth_getBlockReceipts` | receipts array excludes system tx receipt | receipts array includes system tx receipt |
+| `eth_getBlockByNumber` / `eth_getBlockByHash` | transactions array excludes system txs | transactions array includes system txs |
+| `eth_getBlockTransactionCountByNumber` / `ByHash` | count excludes system txs (`0x2` for block `0x32f5b1a`) | count includes system txs (`0x3`) |
+| `eth_getBlockReceipts` | receipts array excludes system tx receipts | receipts array includes system tx receipts |
+| `eth_getTransactionByHash` for a system tx hash | returns `null` | returns the transaction |
+| `eth_getRawTransactionByHash` for a system tx hash | returns `null` | returns the raw transaction |
 | `eth_getTransactionReceipt` for a system tx hash | returns `null` | returns the receipt |
-| `eth_getTransactionByHash` for a system tx hash | returns the transaction | returns the transaction |
-| `eth_getSystemTxsByBlockNumber` / `ByHash` | returns system txs | returns system txs |
-| `debug_*` / `trace_*` / `ots_*` methods | unchanged | unchanged |
-| All non-system-tx methods (regular blocks, txs, receipts, traces) | unchanged | unchanged |
+| `eth_getTransactionBySenderAndNonce` for a system tx | returns `null` | returns the transaction |
+| `eth_getTransactionByBlockNumberAndIndex` / `ByBlockHashAndIndex`, and the raw variants | index counts user txs only | index counts all txs |
+| `eth_getLogs`, `eth_getFilterLogs`, `eth_getFilterChanges`, `eth_subscribe` logs | system tx logs excluded | system tx logs included |
+| `eth_getSystemTxsByBlockNumber` / `ByHash` | returns system txs with hl-node hashes | returns system txs with hl-node hashes |
+| `debug_*` / `trace_*` / `ots_*` methods | include system txs | include system txs |
 
-In short: `/evm` only hides system transactions inside **block-shaped responses** — the transactions array, the transaction count, the receipts array, and `eth_getTransactionReceipt` keyed by a system tx hash. Everything else, including direct system tx lookup by hash via `eth_getTransactionByHash` and the dedicated `eth_getSystemTxsBy*` methods, behaves identically on both paths.
+### Transaction and log indexes on `/evm`
+
+On `/evm`, `transactionIndex` and `logIndex` count only user transactions and their logs, in transactions, receipts, and logs alike. In block `0x32f5b1a`:
+
+- User transaction `0xe4b80ebdb072e00f9490ed5d50c416c82a3fafc15d97ae21e88f12fe56fe74d2` has `transactionIndex` `0x0` on `/evm` and `0x1` on `/nanoreth`.
+- `eth_getTransactionByBlockNumberAndIndex` with index `0x0` returns that user transaction on `/evm` and the system transaction on `/nanoreth`.
+- The `Transfer` log that the system transaction emits for the HyperCore → HyperEVM token transfer appears only on `/nanoreth`.
+
+To index every token transfer into HyperEVM, including transfers from HyperCore, read logs from `/nanoreth`.
+
+### Tracing methods include system transactions on both paths
+
+The `debug_*`, `trace_*`, and `ots_*` methods return system transactions on `/evm` too, so their per-block results don't line up with `/evm` block contents. For block `0x32f5b1a` on `/evm`:
+
+- `debug_traceBlockByNumber` returns three traces, and `ots_getBlockDetails` reports a `transactionCount` of 3, while `eth_getBlockTransactionCountByNumber` returns `0x2`.
+- `trace_block` reports `transactionPosition` within the full block, so the user transaction at `transactionIndex` `0x0` has `transactionPosition` 1.
+- `debug_traceTransaction` accepts the system transaction hash `0x36b6a5fb5d18f3b9599a5797c71ce90c7de165b2d22392e4a5590ec18d7d28c0`.
+
+Match tracing results to transactions by hash, not by position.
+
+### System transaction hashes
+
+`eth_getSystemTxsByBlockNumber` and `eth_getSystemTxsByBlockHash` return each system transaction with the hash that hl-node assigns. That hash differs from the hash in `/nanoreth` blocks, receipts, logs, and traces, because a transaction hash covers the signature fields and the two use different ones:
+
+- hl-node hash — computed with empty signature values (`r` and `s` are `0x0`). For the system transaction in block `0x32f5b1a`, the hl-node hash is `0x01d1cb35a3ec389e5efe5731bf2cdea19d03a854873ada346d42a4915429e13a`.
+- nanoreth hash — computed with signature values that encode the sender (`r` is `0x1`, `s` is the sender address). For the same transaction, the nanoreth hash is `0x36b6a5fb5d18f3b9599a5797c71ce90c7de165b2d22392e4a5590ec18d7d28c0`.
+
+`eth_getTransactionByHash` and `eth_getTransactionReceipt` return `null` for an hl-node hash on both paths. To look up a system transaction, take its nanoreth hash from a `/nanoreth` block or receipt and query `/nanoreth`.
 
 ## Endpoint format
 

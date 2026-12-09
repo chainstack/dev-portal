@@ -8,7 +8,7 @@ description: "The eth_getSystemTxsByBlockHash JSON-RPC method returns system tra
 Available on both the `/evm` (default) and `/nanoreth` (with system tx) paths of any Chainstack Hyperliquid node. To also see system transactions inside `eth_getBlockByHash` and `eth_getBlockReceipts`, use `/nanoreth`. See [Hyperliquid node configuration](/docs/hyperliquid-node-configuration) and [Hyperliquid methods](/docs/hyperliquid-methods).
 </Info>
 
-The `eth_getSystemTxsByBlockHash` JSON-RPC method returns system transactions for a given block hash on Hyperliquid EVM. System transactions are protocol-generated pseudo-transactions that record HyperCore↔HyperEVM bridging events (HYPE deposits and withdrawals, spot token transfers, and similar operations) — they always carry `gasPrice: 0x0` and originate from system addresses such as `0x2222…2222` (HYPE bridge) or `0x2000…00XX` (per-token bridge).
+The `eth_getSystemTxsByBlockHash` JSON-RPC method returns system transactions for a given block hash on Hyperliquid EVM. System transactions are protocol-generated transactions that deliver HyperCore → HyperEVM transfers of HYPE and spot tokens. They always carry `gasPrice` `0x0`. Their `from` is the transfer's real `msg.sender`: often `0x2222222222222222222222222222222222222222` for HYPE or a `0x20000000000000000000000000000000000000XX` system address for a spot token, but other senders occur.
 
 <Visibility for="humans">
 <Check>
@@ -42,18 +42,28 @@ The method returns an array of system transaction objects for the specified bloc
 - `null` if the block hash doesn't exist
 
 **System transaction object:**
-- `hash` — System transaction hash
-- `type` — System transaction type identifier
-- `blockNumber` — Block number containing the system transaction
-- `blockHash` — Hash of the block containing the system transaction
-- `transactionIndex` — Index of the system transaction in the block
-- `from` — System address that initiated the transaction
-- `to` — Target address of the system transaction
-- `value` — Value transferred in the system transaction
-- `gasUsed` — Gas used by the system transaction
-- `gasPrice` — Gas price for the system transaction (often 0 for system txs)
-- `input` — Input data for the system transaction
-- `status` — System transaction status (0x0 for failure, 0x1 for success)
+
+Each system transaction is a legacy (type `0x0`) transaction object with these fields:
+
+- `type` — transaction type, `0x0`
+- `chainId` — chain ID, `0x3e7` on mainnet
+- `nonce` — sender nonce
+- `gasPrice` — always `0x0`, the marker of a system transaction
+- `gas` — gas limit, `0x30d40` (200,000) for a HyperCore → HyperEVM transfer
+- `to` — the HYPE recipient, or the token contract for a spot token transfer
+- `value` — HYPE amount in wei; `0x0` for a spot token transfer
+- `input` — call data; for a spot token, an ERC-20 `transfer(address,uint256)` call that credits the recipient
+- `r`, `s` — signature values, both `0x0`
+- `v` — signature recovery value
+- `hash` — the hash hl-node assigns to the system transaction
+- `blockHash` — hash of the block
+- `blockNumber` — number of the block
+- `transactionIndex` — position of the system transaction in the block
+- `from` — the transfer's real `msg.sender`
+
+### System transaction hashes
+
+The `hash` field is the hash that hl-node assigns, computed with empty signature values. Blocks, receipts, logs, and traces on the `/nanoreth` path identify the same transaction by a different hash, and `eth_getTransactionByHash` and `eth_getTransactionReceipt` return `null` for the hl-node hash. In block `0x32f5b1a`, the system transaction has hl-node hash `0x01d1cb35a3ec389e5efe5731bf2cdea19d03a854873ada346d42a4915429e13a` and nanoreth hash `0x36b6a5fb5d18f3b9599a5797c71ce90c7de165b2d22392e4a5590ec18d7d28c0`. See [system transaction hashes](/docs/hyperliquid-node-configuration#system-transaction-hashes).
 
 ### Data interpretation
 
@@ -74,13 +84,11 @@ const processSystemTxsByHash = async (blockHash) => {
   }
   
   return systemTxs.map(tx => ({
-    hash: tx.hash,
-    type: parseInt(tx.type, 16),
+    hlNodeHash: tx.hash,
     blockHash: tx.blockHash,
     blockNumber: parseInt(tx.blockNumber, 16),
-    gasUsed: parseInt(tx.gasUsed, 16),
-    status: tx.status === "0x1" ? "success" : "failed",
-    purpose: determineSystemTxPurpose(tx.type)
+    sender: tx.from,
+    kind: tx.input.startsWith('0xa9059cbb') ? 'spot token transfer' : 'HYPE transfer'
   }));
 };
 ```
@@ -135,17 +143,14 @@ const analyzeSystemTransactions = async (blockHash) => {
         type: parseInt(tx.type, 16),
         from: tx.from,
         to: tx.to,
-        value: parseInt(tx.value, 16),
-        gasUsed: parseInt(tx.gasUsed, 16),
-        gasPrice: parseInt(tx.gasPrice, 16),
-        status: tx.status === "0x1" ? "Success" : "Failed",
+        value: BigInt(tx.value),
+        isTokenTransfer: tx.input.startsWith('0xa9059cbb'),
         index: parseInt(tx.transactionIndex, 16)
       })),
       summary: {
-        successfulTxs: systemTxs.filter(tx => tx.status === "0x1").length,
-        failedTxs: systemTxs.filter(tx => tx.status === "0x0").length,
-        totalGasUsed: systemTxs.reduce((sum, tx) => sum + parseInt(tx.gasUsed, 16), 0),
-        uniqueTypes: [...new Set(systemTxs.map(tx => parseInt(tx.type, 16)))]
+        hypeTransfers: systemTxs.filter(tx => !tx.input.startsWith('0xa9059cbb')).length,
+        tokenTransfers: systemTxs.filter(tx => tx.input.startsWith('0xa9059cbb')).length,
+        senders: [...new Set(systemTxs.map(tx => tx.from))]
       }
     };
     
@@ -170,14 +175,12 @@ const compareSystemTxsBetweenBlocks = async (blockHash1, blockHash2) => {
     block1: {
       hash: blockHash1,
       exists: block1Txs !== null,
-      systemTxCount: block1Txs ? block1Txs.length : 0,
-      types: block1Txs ? [...new Set(block1Txs.map(tx => parseInt(tx.type, 16)))] : []
+      systemTxCount: block1Txs ? block1Txs.length : 0
     },
     block2: {
       hash: blockHash2,
       exists: block2Txs !== null,
-      systemTxCount: block2Txs ? block2Txs.length : 0,
-      types: block2Txs ? [...new Set(block2Txs.map(tx => parseInt(tx.type, 16)))] : []
+      systemTxCount: block2Txs ? block2Txs.length : 0
     },
     comparison: {
       bothExist: block1Txs !== null && block2Txs !== null,
@@ -187,7 +190,7 @@ const compareSystemTxsBetweenBlocks = async (blockHash1, blockHash2) => {
 };
 
 // Usage examples
-const blockHash = "0x1970d9c7ce6f00a982b421610ad400a79522c102a26db24ef3ec1f2bd621c399";
+const blockHash = "0xcc76563c3fa7c8c637a34b7b713e08e50d91f55b0d26239e8d30212967f970fc";
 
 analyzeSystemTransactions(blockHash)
   .then(analysis => console.log('System Transaction Analysis:', analysis))
@@ -219,7 +222,7 @@ analyzeSystemTransactions(blockHash)
 ```shell Shell
 curl -X POST \
   -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","method":"eth_getSystemTxsByBlockHash","params":["0x1970d9c7ce6f00a982b421610ad400a79522c102a26db24ef3ec1f2bd621c399"],"id":1}' \
+  -d '{"jsonrpc":"2.0","method":"eth_getSystemTxsByBlockHash","params":["0xcc76563c3fa7c8c637a34b7b713e08e50d91f55b0d26239e8d30212967f970fc"],"id":1}' \
   https://hyperliquid-mainnet.core.chainstack.com/mt_c524ad9781ae5dccd9ac6f5b0370e/evm
 ```
 
@@ -228,7 +231,7 @@ from web3 import Web3
 
 w3 = Web3(Web3.HTTPProvider("YOUR_CHAINSTACK_ENDPOINT"))
 
-block_hash = "0x1970d9c7ce6f00a982b421610ad400a79522c102a26db24ef3ec1f2bd621c399"
+block_hash = "0xcc76563c3fa7c8c637a34b7b713e08e50d91f55b0d26239e8d30212967f970fc"
 
 # eth_getSystemTxsByBlockHash is a HyperEVM extension, so call it via the raw request manager
 system_txs = w3.manager.request_blocking("eth_getSystemTxsByBlockHash", [block_hash])
@@ -241,7 +244,7 @@ import { JsonRpcProvider } from "ethers";
 const provider = new JsonRpcProvider("YOUR_CHAINSTACK_ENDPOINT");
 
 const blockHash =
-  "0x1970d9c7ce6f00a982b421610ad400a79522c102a26db24ef3ec1f2bd621c399";
+  "0xcc76563c3fa7c8c637a34b7b713e08e50d91f55b0d26239e8d30212967f970fc";
 
 // eth_getSystemTxsByBlockHash is a HyperEVM extension, so send the raw JSON-RPC call
 const systemTxs = await provider.send("eth_getSystemTxsByBlockHash", [
@@ -258,7 +261,7 @@ const client = createPublicClient({
 });
 
 const blockHash =
-  "0x1970d9c7ce6f00a982b421610ad400a79522c102a26db24ef3ec1f2bd621c399";
+  "0xcc76563c3fa7c8c637a34b7b713e08e50d91f55b0d26239e8d30212967f970fc";
 
 // eth_getSystemTxsByBlockHash is a HyperEVM extension, so issue the raw JSON-RPC request
 const systemTxs = await client.request({
