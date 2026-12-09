@@ -8,71 +8,79 @@ TWAP orders split large trades into smaller chunks over time to reduce market im
 <Info>
 **Prerequisites**
 
-- Python 3.8 or higher
+- Python 3.9 or higher
 - `hyperliquid-python-sdk` installed (`pip install hyperliquid-python-sdk`)
 - [Reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) ([sign up for free](https://console.chainstack.com/))
 </Info>
 
 ## TWAP order structure
 
-TWAP orders aren't yet available in the Python SDK's high-level methods. According to the [Hyperliquid API documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#twap-order), you need to use raw API calls with the `twapOrder` action type:
+The Hyperliquid Python SDK (0.24.1) has no TWAP methods, so you sign the `twapOrder` action yourself, as described in the [Hyperliquid API documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#place-a-twap-order). Like every exchange action, it goes to Hyperliquid's `/exchange` endpoint, which Chainstack nodes don't serve.
+
+The example runs on Hyperliquid testnet. TWAP suborders take liquidity, so a TWAP fills by design; test on testnet before you trade real funds.
 
 ```python
 from hyperliquid.exchange import Exchange
+from hyperliquid.utils import constants
 from hyperliquid.utils.signing import get_timestamp_ms, sign_l1_action, float_to_wire
 from eth_account import Account
 
 wallet = Account.from_key(private_key)
-exchange = Exchange(wallet, BASE_URL)
+exchange = Exchange(wallet, constants.TESTNET_API_URL)
+is_mainnet = exchange.base_url == constants.MAINNET_API_URL
 
-# For spot asset with index 5, asset ID = 10000 + 5 = 10005
+# Asset IDs differ between mainnet and testnet, so resolve the name
+asset_id = exchange.info.name_to_asset("BTC")
+
 twap_action = {
     "type": "twapOrder",
     "twap": {
-        "a": 10005,                        # Asset ID (10000 + spot index)
+        "a": asset_id,                     # Asset ID
         "b": True,                         # Buy (True) or Sell (False)
-        "s": float_to_wire(100.0),         # Total size
+        "s": float_to_wire(0.01),          # Total size
         "r": False,                        # Reduce-only
         "m": 30,                           # Duration in minutes
-        "t": False                         # Randomize timing
+        "t": False                         # Randomize suborder sizes
     }
 }
 
 timestamp = get_timestamp_ms()
 signature = sign_l1_action(wallet, twap_action, exchange.vault_address,
-                           timestamp, exchange.expires_after, False)
+                           timestamp, exchange.expires_after, is_mainnet)
 result = exchange._post_action(twap_action, signature, timestamp)
 ```
 
 ### TWAP parameters explained
 
-- `a` (asset ID) — for spot: `10000 + index` from spot metadata. For perps: use the perp index directly. Get index from `info.spot_meta_and_asset_ctxs()` or `info.meta()`.
+- `a` (asset ID) — for perps, the asset's position in the `meta` universe; for spot, `10000 +` the pair's `index` in `spotMeta`; for HIP-3 perps, `100000 + dex_index * 10000 +` the asset's position in that DEX's `meta`.
 - `b` (buy/sell) — `True` for buy, `False` for sell. Boolean, not string.
 - `s` (size) — total size to execute. Use `float_to_wire()` to avoid trailing zeros that cause API rejections.
-- `m` (duration in minutes) — how long to spread execution. Range: 1–1440 (24 hours). Longer duration = lower market impact but more price exposure.
-- `t` (randomize) — `False` = evenly spaced intervals (30-min TWAP → child orders every ~30 seconds). `True` = randomized intervals, harder for algorithms to detect.
+- `m` (duration in minutes) — how long to spread execution: 5 minutes to 7 days (`5` to `10080`). Longer duration = lower market impact but more price exposure.
+- `t` (randomize) — `True` varies each suborder's size randomly by up to ±20%; `False` keeps suborders the same size. The interval between suborders doesn't change.
 - `r` (reduce-only) — `True` prevents opening new positions, only closes existing ones.
 
 ## Understanding TWAP execution
 
-When you submit a TWAP order, Hyperliquid's exchange backend calculates child order sizing and timing, then executes incrementally. You receive WebSocket updates for each fill.
+A TWAP sends suborders at a fixed interval that Hyperliquid calculates from the total size and the running time, as described in the official [TWAP details](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/order-types#twap-details). The minimum TWAP total is \$100:
 
-**Example with real numbers** — 30-minute TWAP for 100 units, `randomize=False`:
+- Large orders over short durations get suborders as often as every 30 seconds.
+- Small orders over long durations get suborders spaced further apart.
 
-- Duration — 1800 seconds
-- Child order interval — ~30 seconds (1800 / 60 ≈ 30)
-- Child order size — ~1.67 units (100 / 60 ≈ 1.67)
-- Total child orders — ~60
+Two examples from the official documentation:
 
-If liquidity is thin and some child orders only partially fill, the TWAP adjusts remaining size across future child orders.
+- A \$10,000 order over 1 hour splits into about 121 suborders of about \$83, sent every 30 seconds.
+- A \$10,000 order over 4 days splits into about 1,000 suborders of about \$10, sent roughly every 6 minutes.
 
-Why `randomize=True` matters: In competitive markets, other algorithms detect regular 30-second intervals and front-run your orders. Randomization spreads child orders across the same total duration but at unpredictable intervals. Average still ~30 seconds, but actual intervals vary from 10–50 seconds.
+The TWAP tracks an execution target: the elapsed share of the running time times the total size. Each suborder has a maximum slippage of 3%. When suborders don't fully fill, for example because of a wide spread or low liquidity, the TWAP falls behind the target and later suborders try to catch up. A catch-up suborder can be at most 3 times the normal suborder size, so a TWAP that falls too far behind can end without executing its full size.
+
+Randomization (`t: True`) changes the size of each suborder by up to ±20%, which makes the TWAP's footprint on the order book less regular. The interval stays fixed.
 
 ## Placing TWAP orders with validation
 
-Hyperliquid enforces precision and minimum size rules. Each asset has `szDecimals` (size precision) and a \$10 minimum notional value requirement:
+Hyperliquid enforces precision rules on the total size: round it to the base token's `szDecimals`. `spotMeta`, which Chainstack nodes serve, has everything this function needs: the pair's `index` and the tokens' `szDecimals`.
 
 ```python
+from hyperliquid.utils import constants
 from hyperliquid.utils.signing import get_timestamp_ms, sign_l1_action, float_to_wire
 
 async def place_twap_order(
@@ -85,25 +93,27 @@ async def place_twap_order(
     randomize: bool = False,
     reduce_only: bool = False
 ):
-    # Get spot metadata and find asset
-    spot_data = info.spot_meta_and_asset_ctxs()
-    spot_meta = spot_data[0]
+    """Place a spot TWAP. The total must be worth at least $100."""
+    if not 5 <= duration_minutes <= 10080:
+        raise ValueError("TWAP duration must be 5 to 10080 minutes")
 
-    target_pair = None
-    for pair in spot_meta.get("universe", []):
-        if pair.get("name") == symbol:
-            target_pair = pair
-            break
+    spot_meta = info.spot_meta()
+    tokens_by_index = {token["index"]: token for token in spot_meta["tokens"]}
 
+    # symbol is the spot coin: "@142" or "PURR/USDC"
+    target_pair = next(
+        (p for p in spot_meta["universe"]
+         if p["name"] == symbol or f"@{p['index']}" == symbol),
+        None
+    )
     if not target_pair:
         raise ValueError(f"Asset {symbol} not found")
 
-    asset_index = target_pair.get("index")
-    asset_id = 10000 + asset_index  # Spot asset ID
+    asset_id = 10000 + target_pair["index"]  # Spot asset ID
 
-    # Validate size precision
-    sz_decimals = target_pair.get("szDecimals", 8)
-    valid_size = round(total_size, sz_decimals)
+    # szDecimals belongs to the base token, not to the pair
+    base_token = tokens_by_index[target_pair["tokens"][0]]
+    valid_size = round(total_size, base_token["szDecimals"])
 
     # Build TWAP action
     twap_action = {
@@ -120,8 +130,9 @@ async def place_twap_order(
 
     # Sign and send
     timestamp = get_timestamp_ms()
+    is_mainnet = exchange.base_url == constants.MAINNET_API_URL
     signature = sign_l1_action(exchange.wallet, twap_action, exchange.vault_address,
-                               timestamp, exchange.expires_after, False)
+                               timestamp, exchange.expires_after, is_mainnet)
     result = exchange._post_action(twap_action, signature, timestamp)
 
     if result.get("status") == "ok":
@@ -142,90 +153,110 @@ Why `float_to_wire()`? Prevents trailing zeros that cause API rejections. `100.0
 </Info>
 
 <Warning>
-Each child order must meet the \$10 minimum. A 30-minute TWAP creates ~60 child orders. If your TWAP is \$500 total, each child = \$500 / 60 ≈ \$8.33 (rejected). Minimum safe TWAP: \$600+ for 60 child orders.
+A TWAP whose total is worth less than \$100 is rejected, and so is a duration outside 5–10080 minutes.
 </Warning>
 
 ## Monitoring TWAP execution via WebSocket
 
-According to the [WebSocket API documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket), the `userEvents` channel delivers TWAP updates in the `twapHistory` array:
+Hyperliquid streams TWAPs on their own [WebSocket subscriptions](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions), separate from `orderUpdates` and `userEvents`. Every message carries the TWAP's ID:
+
+- `userTwapHistory` — status changes; each `history` item has `twapId`, `state`, `status`, and `time`.
+- `twapStates` — the account's running TWAPs as `[twapId, state]` pairs.
+- `userTwapSliceFills` — suborder fills; each item has a `fill` and the `twapId` it belongs to.
+
+The first message on each subscription is a snapshot tagged `isSnapshot: true`. History entries recorded before October 2025 have no `twapId`.
 
 ```python
 import websockets
 import json
 
-async def monitor_twap_execution(leader_address: str):
+WS_URL = "wss://api.hyperliquid.xyz/ws"  # Hyperliquid public WebSocket API
+
+async def monitor_twap_execution(user_address: str, active_twaps: dict):
     async with websockets.connect(WS_URL) as websocket:
-        subscription = {
-            "method": "subscribe",
-            "subscription": {"type": "userEvents", "user": leader_address}
-        }
-        await websocket.send(json.dumps(subscription))
+        for sub_type in ("userTwapHistory", "userTwapSliceFills"):
+            await websocket.send(json.dumps({
+                "method": "subscribe",
+                "subscription": {"type": sub_type, "user": user_address}
+            }))
 
         async for message in websocket:
             data = json.loads(message)
-            if data.get("channel") == "user":
-                for twap_event in data.get("data", {}).get("twapHistory", []):
+            channel = data.get("channel")
+            payload = data.get("data", {})
+            if payload.get("isSnapshot"):
+                continue  # history from before the subscription
+
+            if channel == "userTwapHistory":
+                for twap_event in payload.get("history", []):
                     await handle_twap_event(twap_event)
+            elif channel == "userTwapSliceFills":
+                for slice_fill in payload.get("twapSliceFills", []):
+                    await handle_slice_fill(slice_fill, active_twaps)
 ```
 
-Each TWAP event contains `state` (order details) and `status` (execution phase):
+Each TWAP event contains `twapId`, `state` (order details), and `status` (execution phase):
 
 ```python
 async def handle_twap_event(twap_event: dict):
-    state = twap_event.get("state", {})
-    status = twap_event.get("status", {}).get("status", "unknown")
+    twap_id = twap_event.get("twapId")
+    state = twap_event["state"]
+    status = twap_event["status"]["status"]
 
-    coin = state.get("coin", "N/A")
-    side = "BUY" if state.get("side") == "B" else "SELL"
-    total_size = float(state.get("sz", "0"))
-    executed_size = float(state.get("executedSz", "0"))
-    executed_notional = state.get("executedNtl", "0")
+    coin = state["coin"]
+    side = "BUY" if state["side"] == "B" else "SELL"
+    total_size = float(state["sz"])
+    executed_size = float(state["executedSz"])
+    executed_notional = float(state["executedNtl"])
 
     progress_pct = (executed_size / total_size * 100) if total_size > 0 else 0
 
     if status == "activated":
-        print(f"TWAP ACTIVATED: {side} {total_size} {coin}")
-    elif status == "completed":
-        avg_price = float(executed_notional) / executed_size if executed_size > 0 else 0
-        print(f"TWAP COMPLETED: {executed_size} {coin} @ avg \${avg_price:.2f}")
+        print(f"TWAP {twap_id} ACTIVATED: {side} {total_size} {coin} over {state['minutes']} min")
+    elif status == "finished":
+        avg_price = executed_notional / executed_size if executed_size > 0 else 0
+        print(f"TWAP {twap_id} FINISHED: {executed_size}/{total_size} {coin} @ avg ${avg_price:.2f}")
     elif status == "terminated":
-        print(f"TWAP TERMINATED: {executed_size}/{total_size} ({progress_pct:.1f}%)")
-    elif status == "canceled":
-        print(f"TWAP CANCELED: Partial fill {executed_size}/{total_size}")
+        print(f"TWAP {twap_id} TERMINATED: {executed_size}/{total_size} ({progress_pct:.1f}%)")
+    elif status == "error":
+        print(f"TWAP {twap_id} ERROR: {twap_event['status'].get('description', '')}")
+    else:
+        print(f"TWAP {twap_id} {status}")  # for example, waitingForTrigger
 
-    return {"coin": coin, "status": status, "progress_pct": progress_pct}
+    return {"twap_id": twap_id, "coin": coin, "status": status, "progress_pct": progress_pct}
 ```
 
 ### TWAP status lifecycle
 
-- `activated` — TWAP accepted by exchange, child order execution begins.
-- `completed` — all size executed successfully.
-- `terminated` — exchange stopped execution early:
-  - Insufficient balance — account ran out of funds mid-execution
-  - Market conditions — extreme volatility or order book issues
-  - Execution failure — child orders consistently rejected
-- `canceled` — you manually stopped the TWAP using the `twapCancel` API action.
+The documented TWAP statuses are `activated`, `finished`, `terminated`, and `error`:
 
-During execution, you'll also receive individual fill events in the `userEvents.fills` array for each child order. Correlate these with the active TWAP to track real-time progress.
+- `activated` — TWAP accepted by the exchange; suborder execution begins.
+- `finished` — the running time ended. Check `executedSz` against `sz`: suborders that didn't fill can leave a TWAP short of its total size.
+- `terminated` — execution stopped before the running time ended.
+- `error` — the TWAP stopped with an error; `status.description` gives the reason, for example `Insufficient spot balance` or `Insufficient margin to place order.`
+
+A TWAP with a trigger price can also report `waitingForTrigger` before it activates, so handle statuses you don't recognize without failing.
 
 ## Canceling TWAP orders
 
 Cancel active TWAPs using raw API with [`twapCancel`](/reference/hyperliquid-exchange-twap-cancel) action:
 
 ```python
+from hyperliquid.utils import constants
 from hyperliquid.utils.signing import get_timestamp_ms, sign_l1_action
 
 def cancel_twap_order(exchange: Exchange, asset_id: int, twap_id: int):
     twap_cancel_action = {
         "type": "twapCancel",
         "a": asset_id,      # Same asset ID used when placing (10000 + index for spot)
-        "t": twap_id        # TWAP ID from placement response
+        "t": twap_id        # TWAP ID from placement response or a WebSocket event
     }
 
     timestamp = get_timestamp_ms()
+    is_mainnet = exchange.base_url == constants.MAINNET_API_URL
     signature = sign_l1_action(exchange.wallet, twap_cancel_action,
                                exchange.vault_address, timestamp,
-                               exchange.expires_after, False)
+                               exchange.expires_after, is_mainnet)
     result = exchange._post_action(twap_cancel_action, signature, timestamp)
 
     if result.get("status") == "ok":
@@ -236,30 +267,33 @@ def cancel_twap_order(exchange: Exchange, asset_id: int, twap_id: int):
 ```
 
 <Note>
-You can only cancel TWAPs still executing (status `activated` in WebSocket events). Completed or terminated TWAPs return an error.
+You can only cancel a TWAP that is still running. For any other TWAP, `twapCancel` returns the error `TWAP was never placed, already canceled, or filled.`
 </Note>
 
 ## Tracking child order fills
 
-Individual child order fills appear in `userEvents.fills` alongside regular orders. Correlate with active TWAPs:
+Suborder fills arrive on `userTwapSliceFills`, each tagged with the `twapId` of its TWAP, so you can attribute every fill exactly. TWAP fills have a transaction hash of all zeros.
 
 ```python
-async def handle_user_events(data: dict, active_twaps: dict):
-    for fill in data.get("data", {}).get("fills", []):
-        coin = fill.get("coin")
-        if coin in active_twaps:
-            size = float(fill.get("sz"))
-            price = float(fill.get("px"))
+async def handle_slice_fill(slice_fill: dict, active_twaps: dict):
+    twap_id = slice_fill["twapId"]
+    fill = slice_fill["fill"]
+    if twap_id not in active_twaps:
+        return
 
-            # Track for VWAP calculation
-            active_twaps[coin]["fills"].append({"size": size, "price": price})
+    size = float(fill["sz"])
+    price = float(fill["px"])
 
-            # Calculate running VWAP
-            total_notional = sum(f["size"] * f["price"] for f in active_twaps[coin]["fills"])
-            total_size = sum(f["size"] for f in active_twaps[coin]["fills"])
-            vwap = total_notional / total_size if total_size > 0 else 0
+    # Track for VWAP calculation
+    fills = active_twaps[twap_id]["fills"]
+    fills.append({"size": size, "price": price})
 
-            print(f"TWAP child fill: {size} {coin} @ \${price} (VWAP: \${vwap:.2f})")
+    # Calculate running VWAP
+    total_notional = sum(f["size"] * f["price"] for f in fills)
+    total_size = sum(f["size"] for f in fills)
+    vwap = total_notional / total_size if total_size > 0 else 0
+
+    print(f"TWAP {twap_id} child fill: {size} {fill['coin']} @ ${price} (VWAP: ${vwap:.2f})")
 ```
 
 ## Reduce-only TWAPs for position exits
@@ -270,7 +304,7 @@ Set `"r": True` in the TWAP action to prevent accidentally increasing positions 
 twap_action = {
     "type": "twapOrder",
     "twap": {
-        "a": 0,             # BTC perp index
+        "a": 0,             # BTC perp index on mainnet
         "b": False,         # Sell to close long
         "s": float_to_wire(10.0),
         "r": True,          # Reduce-only
@@ -284,9 +318,10 @@ You hold a 10 BTC long position. You place a reduce-only TWAP sell for 15 BTC. T
 
 ## Mirroring TWAP orders in copy trading
 
-Copy trading with TWAP orders presents unique challenges compared to regular limit orders. The fundamental issue: TWAP IDs are asymmetric.
+A copy trading bot maps each leader TWAP to the follower TWAP it placed, keyed by TWAP ID. The IDs are available on both sides:
 
-When you place a TWAP, the API response includes the TWAP ID:
+- The follower's TWAP ID comes back in the `twapOrder` response, under `status.running.twapId`.
+- The leader's TWAP ID is in every `userTwapHistory` event, `twapStates` entry, and `userTwapSliceFills` entry.
 
 ```python
 result = exchange._post_action(twap_action, signature, timestamp)
@@ -294,60 +329,50 @@ response_data = result.get("response", {}).get("data", {})
 status_info = response_data.get("status", {})
 
 if "running" in status_info:
-    twap_id = status_info["running"]["twapId"]  # You get the ID here
+    twap_id = status_info["running"]["twapId"]  # Your TWAP's ID
 ```
 
-But when monitoring via WebSocket, the `twapHistory` events don't include the TWAP ID:
+### Mapping leader TWAPs to follower TWAPs
+
+Subscribe to the leader's `userTwapHistory`, and pass each message's `data` to the handler. It mirrors a TWAP when it activates and cancels the follower TWAP when the leader's stops early:
 
 ```python
-for twap_event in data.get("data", {}).get("twapHistory", []):
-    state = twap_event.get("state", {})
-    # state contains: coin, side, sz, minutes, randomize
-    # state does NOT contain: twapId
+from typing import Dict
+
+twap_mappings: Dict[int, int] = {}  # leader twapId -> follower twapId
+follower_twap_ids: set = set()      # TWAPs this bot placed
+
+async def handle_leader_twap_events(payload: dict, exchange: Exchange, info: Info):
+    if payload.get("isSnapshot"):
+        return  # skip TWAPs that started before the bot subscribed
+
+    for twap_event in payload.get("history", []):
+        twap_id = twap_event.get("twapId")
+        status = twap_event["status"]["status"]
+        if twap_id is None:
+            continue
+
+        # Same-wallet testing: skip TWAPs this bot placed itself
+        if twap_id in follower_twap_ids:
+            continue
+
+        if status == "activated" and twap_id not in twap_mappings:
+            # Mirror the TWAP with adjusted sizing
+            follower_twap_id = await place_follower_twap_order(exchange, info, twap_event)
+            if follower_twap_id is not None:
+                twap_mappings[twap_id] = follower_twap_id
+                follower_twap_ids.add(follower_twap_id)
+
+        elif status in ("terminated", "error") and twap_id in twap_mappings:
+            # Leader's TWAP stopped early - stop the follower TWAP too
+            follower_twap_id = twap_mappings.pop(twap_id)
+            coin_field = twap_event["state"]["coin"]
+            await cancel_follower_twap_order(exchange, info, follower_twap_id, coin_field)
+
+        elif status == "finished":
+            # Ran its full duration - the follower TWAP runs out on its own
+            twap_mappings.pop(twap_id, None)
 ```
-
-According to the [WebSocket API documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket), `twapHistory` events contain a `state` object with TWAP properties but no `twapId` field for tracking.
-
-This asymmetry creates problems for copy trading:
-
-- You can't use TWAP IDs to deduplicate events (no ID in WebSocket)
-- You can't map leader TWAP IDs to follower TWAP IDs (you never see leader's ID)
-- You can cancel your own TWAPs (you have the follower TWAP ID from placement), but you need a different strategy to know when to cancel based on leader activity
-
-The solution: Use TWAP properties as composite keys instead of relying on IDs.
-
-### The combination-based tracking strategy
-
-According to the [WebSocket API documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket), `twapHistory` events in the `userEvents` channel contain a `state` object with TWAP properties but no unique identifier for tracking.
-
-The solution: Create combination keys from TWAP properties to detect duplicates:
-
-```python
-def create_leader_twap_combination(state: dict) -> str:
-    """Create leader TWAP combination ID with original size"""
-    coin_field = state.get("coin", "")
-    side = state.get("side")  # "B" for buy, "A" for sell
-    minutes = state.get("minutes", 1)
-    randomize = state.get("randomize", False)
-    size = state.get("sz", "0")
-
-    return f"{coin_field}_{side}_{minutes}_{randomize}_{size}"
-
-leader_twap_combinations: set = set()  # Track processed leader TWAPs
-
-# In event handler
-leader_combination = create_leader_twap_combination(state)
-
-if leader_combination in leader_twap_combinations:
-    # Already processed this TWAP - skip
-    continue
-
-leader_twap_combinations.add(leader_combination)
-```
-
-<Info>
-A leader might place two identical 30-minute BTC TWAPs with different sizes (for example, 0.5 BTC and 1.0 BTC). Without size in the combination, they'd have the same key and you'd only mirror one.
-</Info>
 
 ### Handling same-wallet testing scenarios
 
@@ -355,93 +380,25 @@ A leader might place two identical 30-minute BTC TWAPs with different sizes (for
 This section describes a development shortcut for testing. In production with separate leader and follower wallets, this infinite loop problem won't exist.
 </Warning>
 
-When testing with the same wallet as both leader and follower, you need to prevent mirroring your own follower TWAPs. But since WebSocket events don't include TWAP IDs, you can't simply check "is this TWAP ID in my follower list?"
-
-The solution: Track follower TWAP combinations separately with adjusted sizes:
-
-```python
-follower_twap_combinations: set = set()  # Track our placed follower TWAPs
-
-def create_follower_twap_combination(coin_field: str, side: str, minutes: int,
-                                      randomize: bool, follower_size: float) -> str:
-    """Create follower TWAP combination ID with adjusted size"""
-    return f"{coin_field}_{side}_{minutes}_{randomize}_{follower_size}"
-
-# After placing follower TWAP
-follower_combination = create_follower_twap_combination(
-    coin_field, side, minutes, randomize, follower_total_size
-)
-follower_twap_combinations.add(follower_combination)
-```
-
-Leader combination uses leader's size, follower combination uses follower's (potentially different) size. When a WebSocket event arrives, you check both:
-
-<Steps>
-  <Step title="Check if processed as leader">
-    Is this combination in `leader_twap_combinations`? If yes, already processed as leader TWAP.
-  </Step>
-  <Step title="Check if own follower order">
-    Is this combination in `follower_twap_combinations`? If yes, this is our own follower TWAP—skip it.
-  </Step>
-</Steps>
-
-```python
-async def handle_leader_twap_events(data: dict, exchange: Exchange, info: Info):
-    for twap_event in data.get("data", {}).get("twapHistory", []):
-        state = twap_event.get("state", {})
-        twap_status = twap_event.get("status", {}).get("status", "unknown")
-
-        # Check if this is our own follower TWAP
-        try:
-            side = state.get("side")
-            minutes = state.get("minutes", 1)
-            randomize = state.get("randomize", False)
-            current_size = float(state.get("sz", "0"))
-            coin_field = state.get("coin", "")
-
-            potential_follower_combination = create_follower_twap_combination(
-                coin_field, side, minutes, randomize, current_size
-            )
-
-            if potential_follower_combination in follower_twap_combinations:
-                # Skip our own follower TWAP
-                continue
-        except (ValueError, TypeError):
-            pass
-
-        leader_combination = create_leader_twap_combination(state)
-
-        if twap_status == "activated":
-            if leader_combination in leader_twap_combinations:
-                # Already processed
-                continue
-
-            leader_twap_combinations.add(leader_combination)
-
-            # Mirror the TWAP with adjusted sizing
-            follower_twap_id = await place_follower_twap_order(
-                exchange, info, twap_event, leader_combination
-            )
-```
-
-<Note>
-In production with separate wallets, leader and follower sizes don't overlap in the same WebSocket feed—you don't need this follower combination check. This is purely for development convenience.
-</Note>
+When you test with the same wallet as both leader and follower, the bot receives its own follower TWAPs in the leader feed and would mirror them again. The `follower_twap_ids` set prevents that: the handler records the ID of every TWAP it places and skips events with those IDs.
 
 ### Placing follower TWAPs with adjusted sizing
 
-When mirroring a leader's TWAP, you need to maintain the same time parameters (duration, randomization) while adjusting size based on your capital allocation:
+When mirroring a leader's TWAP, you need to maintain the same time parameters (duration, randomization) while adjusting size based on your capital allocation. `get_spot_asset_info` is the spot metadata helper from [building a copy trading bot](/docs/hyperliquid-copy-trading-websocket); its `spotMetaAndAssetCtxs` call needs Hyperliquid's public API.
 
 ```python
+import math
+from typing import Optional
+
 async def place_follower_twap_order(
-    exchange: Exchange, info: Info, leader_twap_data: dict, leader_combination: str
+    exchange: Exchange, info: Info, leader_twap_data: dict
 ) -> Optional[int]:
     """Place corresponding follower TWAP order with adjusted sizing"""
 
     state = leader_twap_data.get("state", {})
     coin_field = state.get("coin", "")
     side = state.get("side")  # "B" or "A"
-    minutes = state.get("minutes", 1)
+    minutes = state.get("minutes", 30)
     randomize = state.get("randomize", False)
     reduce_only = state.get("reduceOnly", False)
 
@@ -450,20 +407,20 @@ async def place_follower_twap_order(
     if not asset_info:
         return None
 
-    # Calculate follower size based on fixed USDC allocation
-    follower_total_size = round(
-        FIXED_ORDER_VALUE_USDC / asset_info["price"],
-        asset_info["szDecimals"]
-    )
+    # Calculate follower size from a fixed USDC allocation (at least $100),
+    # flooring so the size never exceeds the allocation
+    factor = 10 ** asset_info["szDecimals"]
+    follower_total_size = math.floor(
+        FIXED_TWAP_VALUE_USDC / asset_info["price"] * factor
+    ) / factor
 
     # Get asset index for API call
-    if coin_field.startswith("@"):
-        asset_index = int(coin_field[1:])
-    else:
-        # Lookup index for TOKEN/USDC format
-        spot_meta = info.spot_meta()
-        pair_info = next(p for p in spot_meta["universe"] if p["name"] == coin_field)
-        asset_index = pair_info["index"]
+    spot_meta = info.spot_meta()
+    pair_info = next(
+        p for p in spot_meta["universe"]
+        if p["name"] == coin_field or f"@{p['index']}" == coin_field
+    )
+    asset_index = pair_info["index"]
 
     # Place TWAP with same time parameters, adjusted size
     twap_action = {
@@ -479,8 +436,9 @@ async def place_follower_twap_order(
     }
 
     timestamp = get_timestamp_ms()
+    is_mainnet = exchange.base_url == constants.MAINNET_API_URL
     signature = sign_l1_action(exchange.wallet, twap_action, exchange.vault_address,
-                               timestamp, exchange.expires_after, False)
+                               timestamp, exchange.expires_after, is_mainnet)
     result = exchange._post_action(twap_action, signature, timestamp)
 
     if result and result.get("status") == "ok":
@@ -488,65 +446,14 @@ async def place_follower_twap_order(
         status_info = response_data.get("status", {})
 
         if "running" in status_info:
-            follower_twap_id = status_info["running"]["twapId"]
-
-            # Track follower combination to prevent re-mirroring
-            follower_combination = create_follower_twap_combination(
-                coin_field, side, minutes, randomize, follower_total_size
-            )
-            follower_twap_combinations.add(follower_combination)
-
-            return follower_twap_id
+            return status_info["running"]["twapId"]
 
     return None
 ```
 
 <Tip>
-The leader chose those parameters based on market conditions and their execution strategy. If the leader uses 30 minutes with randomization, they're likely trading in a market where that timing avoids front-running. Your follower TWAP benefits from the same strategy.
+The leader chose those parameters based on market conditions and their execution strategy. If the leader uses 30 minutes with randomization, they're likely trading in a market where that pacing suits them. Your follower TWAP benefits from the same strategy.
 </Tip>
-
-### Canceling follower TWAPs when leader cancels
-
-When a leader cancels or terminates a TWAP, you need to cancel the corresponding follower TWAP.
-
-What you have:
-
-- Follower TWAP ID (from placement response — stored when you placed it)
-- Leader TWAP combination (from WebSocket event properties)
-
-What you need:
-
-- A way to map: "when this leader combination cancels → cancel this follower TWAP ID"
-
-Use combination-based mappings to bridge the gap:
-
-```python
-twap_mappings: Dict[str, int] = {}  # leader_combination -> follower_twap_id
-
-# After placing follower TWAP
-twap_mappings[leader_combination] = follower_twap_id  # Store the ID you got from placement
-
-# When leader TWAP is canceled/terminated
-if twap_status in ["canceled", "terminated"]:
-    if leader_combination in twap_mappings:
-        follower_twap_id = twap_mappings[leader_combination]  # Retrieve the stored ID
-        # Now you can cancel using the TWAP ID you saved earlier
-        await cancel_follower_twap_order(exchange, info, follower_twap_id, coin_field)
-
-        # Clean up tracking
-        del twap_mappings[leader_combination]
-        leader_twap_combinations.discard(leader_combination)
-
-        # Remove follower combination (find matching entry)
-        for follower_combo in list(follower_twap_combinations):
-            if follower_combo.startswith(f"{coin_field}_{side}_{minutes}_{randomize}_"):
-                follower_twap_combinations.discard(follower_combo)
-                break
-```
-
-<Info>
-If the leader places the same TWAP combination later (same asset, same parameters, same size), you want to mirror it again. Removing it from `leader_twap_combinations` allows reprocessing.
-</Info>
 
 ### When to mirror vs when to skip
 
@@ -556,27 +463,27 @@ Not all leader TWAPs should be mirrored. Consider these scenarios:
 
 - TWAP status is `activated` (new TWAP just started)
 - Asset is spot (unless you specifically want to mirror perp TWAPs)
-- Combination hasn't been processed yet
+- The leader's `twapId` isn't in `twap_mappings` yet
 - You have sufficient balance for the follower TWAP
 
 **Skip when:**
 
-- TWAP status is `completed` (already finished, no action needed)
-- Combination is in `leader_twap_combinations` (already mirrored)
-- Combination is in `follower_twap_combinations` (this is your own follower TWAP)
+- The event is part of the subscription snapshot (`isSnapshot: true`)
+- TWAP status is `finished` (already done, no action needed)
+- The `twapId` is in `follower_twap_ids` (this is your own follower TWAP)
 - Asset is perpetual and you only mirror spot trades
-- TWAP size is too small to meet minimum notional after adjusting for your allocation
+- The follower TWAP would be worth less than the \$100 TWAP minimum
 
 **Cancel follower TWAP when:**
 
-- Leader TWAP status changes to `canceled` or `terminated`
+- Leader TWAP status changes to `terminated` or `error`
 - You have a corresponding follower TWAP tracked in `twap_mappings`
 
-This logic ensures you mirror leader strategy changes (canceling TWAPs early) while avoiding duplicate mirrors and infinite loops.
+This logic ensures you mirror leader strategy changes (stopping TWAPs early) while avoiding duplicate mirrors and infinite loops.
 
 ## Summary
 
-TWAP orders split large trades into smaller chunks over time to reduce market impact. Use raw API calls with [`twapOrder`](/reference/hyperliquid-exchange-twap-order) action (asset ID: `10000 + index` for spot), monitor execution via `userEvents` WebSocket subscription, and ensure each child order meets the \$10 minimum notional. For copy trading, track TWAPs using combination keys (`coin_side_minutes_randomize_size`) since TWAP IDs aren't available in WebSocket events.
+TWAP orders split large trades into suborders over 5 minutes to 7 days, with a \$100 minimum total. Use raw API calls with the [`twapOrder`](/reference/hyperliquid-exchange-twap-order) action (asset ID: `10000 + index` for spot) and monitor execution with the `userTwapHistory`, `twapStates`, and `userTwapSliceFills` WebSocket subscriptions. Every TWAP event carries a `twapId`, so a copy trading bot maps leader TWAP IDs to follower TWAP IDs directly.
 
 <Note>
 The complete implementation is available in the [Chainstack Hyperliquid trading bot repository](https://github.com/chainstacklabs/hyperliquid-trading-bot/tree/main/learning_examples).
