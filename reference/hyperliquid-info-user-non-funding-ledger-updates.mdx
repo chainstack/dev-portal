@@ -37,6 +37,8 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 
 The response is an array of ledger update events, chronologically ordered from oldest to newest. Each event represents a balance-affecting operation on the user's account, excluding funding payments and receipts.
 
+A response holds at most 2,000 events. To read a longer range, send the request again with the `time` of the last event as the new `startTime`, and drop events you already have.
+
 ### Response structure
 
 Each ledger update event contains:
@@ -167,27 +169,33 @@ Each ledger update event contains:
 <CodeGroup>
 
 ```shell Shell
-curl -X POST \
+# Ledger updates of the Hyperliquidity Provider (HLP) vault in the last 24 hours
+jq -nc 'now * 1000 | floor | {
+  type: "userNonFundingLedgerUpdates",
+  user: "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+  startTime: (. - 86400000),
+  endTime: .
+}' | curl --fail-with-body -sS https://api.hyperliquid.xyz/info \
   -H "Content-Type: application/json" \
-  -d '{
-    "type": "userNonFundingLedgerUpdates",
-    "user": "0x2ba553d9f990a3b66b03b2dc0d030dfc1c061036",
-    "startTime": 1681923833000,
-    "endTime": 1681924833000
-  }' \
-  https://api.hyperliquid.xyz/info
+  --data-binary @-
 ```
 
 ```python Python (hyperliquid-python-sdk)
+import time
+
 from hyperliquid.info import Info
 from hyperliquid.utils import constants
 
 info = Info(constants.MAINNET_API_URL, skip_ws=True)
 
+# Ledger updates of the HLP vault in the last 24 hours
+end_time = int(time.time() * 1000)
+start_time = end_time - 24 * 60 * 60 * 1000
+
 updates = info.user_non_funding_ledger_updates(
-    user="0x2ba553d9f990a3b66b03b2dc0d030dfc1c061036",
-    startTime=1681923833000,
-    endTime=1681924833000,
+    user="0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+    startTime=start_time,
+    endTime=end_time,
 )
 
 print(updates)
@@ -199,10 +207,14 @@ import { HttpTransport, InfoClient } from "@nktkas/hyperliquid";
 const transport = new HttpTransport();
 const info = new InfoClient({ transport });
 
+// Ledger updates of the HLP vault in the last 24 hours
+const endTime = Date.now();
+const startTime = endTime - 24 * 60 * 60 * 1000;
+
 const updates = await info.userNonFundingLedgerUpdates({
-  user: "0x2ba553d9f990a3b66b03b2dc0d030dfc1c061036",
-  startTime: 1681923833000,
-  endTime: 1681924833000,
+  user: "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+  startTime,
+  endTime,
 });
 
 console.log(updates);

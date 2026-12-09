@@ -45,7 +45,7 @@ Returns an array of candlestick objects with OHLCV data:
 * `s` — Symbol (string)
 
 <Warning>
-Only the most recent 5000 candles are available. Older data beyond this limit is not accessible.
+Only the most recent 5,000 candles of each interval are available, so a fixed `startTime` stops returning data once it falls out of that window. For `1h` candles, the window is about 208 days. Compute the time range from the current time, as the examples do.
 </Warning>
 
 ## Supported intervals
@@ -57,31 +57,37 @@ Only the most recent 5000 candles are available. Older data beyond this limit is
 <CodeGroup>
 
 ```shell Shell
-curl -X POST \
+# BTC hourly candles for the last 24 hours
+jq -nc 'now * 1000 | floor | {
+  type: "candleSnapshot",
+  req: {
+    coin: "BTC",
+    interval: "1h",
+    startTime: (. - 86400000),
+    endTime: .
+  }
+}' | curl --fail-with-body -sS https://api.hyperliquid.xyz/info \
   -H "Content-Type: application/json" \
-  -d '{
-    "type": "candleSnapshot",
-    "req": {
-      "coin": "BTC",
-      "interval": "1h",
-      "startTime": 1754300000000,
-      "endTime": 1754400000000
-    }
-  }' \
-  https://api.hyperliquid.xyz/info
+  --data-binary @-
 ```
 
 ```python Python (hyperliquid-python-sdk)
+import time
+
 from hyperliquid.info import Info
 from hyperliquid.utils import constants
 
 info = Info(constants.MAINNET_API_URL, skip_ws=True)
 
+# BTC hourly candles for the last 24 hours
+end_time = int(time.time() * 1000)
+start_time = end_time - 24 * 60 * 60 * 1000
+
 candles = info.candles_snapshot(
     name="BTC",
     interval="1h",
-    startTime=1754300000000,
-    endTime=1754400000000,
+    startTime=start_time,
+    endTime=end_time,
 )
 print(candles)
 ```
@@ -92,11 +98,15 @@ import * as hl from "@nktkas/hyperliquid";
 const transport = new hl.HttpTransport();
 const client = new hl.InfoClient({ transport });
 
+// BTC hourly candles for the last 24 hours
+const endTime = Date.now();
+const startTime = endTime - 24 * 60 * 60 * 1000;
+
 const candles = await client.candleSnapshot({
   coin: "BTC",
   interval: "1h",
-  startTime: 1754300000000,
-  endTime: 1754400000000,
+  startTime,
+  endTime,
 });
 console.log(candles);
 ```
