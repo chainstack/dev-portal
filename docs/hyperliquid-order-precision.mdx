@@ -3,62 +3,64 @@ title: "Handling order precision and market metadata"
 description: Query Hyperliquid metadata to dynamically calculate valid order sizes, tick precision, and lot sizes across different trading assets using the SDK.
 ---
 
-Hyperliquid rejects orders with wrong precision. BTC requires 5 decimal places for size, PURR needs 0 (whole integers only), and others vary from 0 to 8. If you hardcode precision, your bot breaks when trading new assets. This guide shows you how to query metadata and calculate valid order sizes dynamically.
+Hyperliquid rejects orders with wrong precision. BTC allows up to 5 decimal places in size, PURR allows none (whole units only), and others vary from 0 to 8. If you hardcode precision, your bot breaks when trading new assets. This guide shows you how to query metadata and calculate valid order sizes dynamically.
 
 <Info>
 **Prerequisites**
 
-- Python 3.8 or higher
+- Python 3.9 or higher
 - `hyperliquid-python-sdk` installed (`pip install hyperliquid-python-sdk`)
 - [Reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) ([sign up for free](https://console.chainstack.com/))
 </Info>
 
 ## The precision problem
 
-This order gets rejected:
+`szDecimals` is the maximum number of decimal places an order size can have. A size with more decimals than that is rejected. Fewer decimals are always fine, and trailing zeros don't count: `0.001` and `0.00100` are the same number.
+
+UBTC, the BTC spot token, has `szDecimals` = 5, so this order is rejected:
 
 ```python
-# Wrong: BTC spot order with 3 decimals
+# Rejected: the size has 6 decimal places, UBTC allows at most 5
 exchange.order(
-    name="@0",  # BTC spot
+    name="@142",  # UBTC/USDC spot on mainnet
     is_buy=True,
-    sz=0.001,   # Rejected: BTC spot needs exactly 5 decimals
-    limit_px=65000.0,
-    order_type={"limit": {"tif": "Gtc"}}
+    sz=0.000415,
+    limit_px=30000,
+    order_type={"limit": {"tif": "Alo"}}
 )
 ```
 
-Error: `"Tick size violation"` or `"Invalid order size"`
-
-This works:
+This one is accepted:
 
 ```python
-# Correct: BTC spot with 5 decimals
+# Valid: the size has 5 decimal places
 exchange.order(
-    name="@0",
+    name="@142",
     is_buy=True,
-    sz=0.00100,  # Valid: 5 decimal places
-    limit_px=65000.0,
-    order_type={"limit": {"tif": "Gtc"}}
+    sz=0.00041,
+    limit_px=30000,
+    order_type={"limit": {"tif": "Alo"}}
 )
 ```
 
-Hardcoding `0.00100` breaks when you switch to another asset. You need dynamic precision.
+Both orders are post-only (ALO) buys at an illustrative price far below the market, so they rest on the book or are rejected and never take liquidity. Spot indexes such as `@142` differ between mainnet and testnet.
+
+A size that works for UBTC breaks on another asset: PURR allows no decimals at all. You need dynamic precision.
 
 ## Tick size vs lot size
 
-Hyperliquid enforces precision on both price and quantity:
+Hyperliquid enforces precision on both price and quantity, as described in the official [tick and lot size rules](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/tick-and-lot-size):
 
 **Tick size** — price precision:
 
 - Prices limited to **5 significant figures**
 - Max decimal places: `MAX_DECIMALS - szDecimals`, where `MAX_DECIMALS` is 6 for perps and 8 for spot
 - Integer prices are always valid regardless of significant figures (for example, `123456` is valid for BTC)
-- Examples for BTC perp (`szDecimals` = 5, so max 1 decimal place): `97000.5` ✓, `97000.55` ✗
+- Example for BTC perp (`szDecimals` = 5, so at most 1 decimal place): at a five-digit price such as `48582`, the 5-significant-figure limit leaves no room for decimals, so BTC prices must be integers: `48582` ✓, `48582.5` ✗
 
 **Lot size** — order quantity precision:
 
-- Determined by `szDecimals` in asset metadata, fixed per asset at deployment
+- Determined by `szDecimals` in asset metadata, fixed per asset at deployment. `szDecimals` is a maximum: a size with fewer decimals is always valid
 - Ranges from 0 (whole integers only, for example, PURR) to 5 (for example, BTC)
 - Must query from API—cannot hardcode
 
@@ -72,8 +74,8 @@ Hyperliquid uses multiple formats to identify assets:
 
 **Spot assets**:
 
-- `@{index}` — direct index reference (for example, `@0` = BTC/USDC)
-- `{TOKEN}/USDC` — pair name (for example, `PURR/USDC`)
+- `@{index}` — the pair's `index` in `spotMeta` (for example, `@107` = HYPE/USDC, `@142` = UBTC/USDC, the BTC spot pair)
+- `PURR/USDC` — the pair at index 0, the only pair whose coin is its name rather than `@0`
 
 **Perpetual assets**:
 
@@ -83,75 +85,57 @@ You need to handle all three formats when querying metadata.
 
 ### Getting spot asset metadata
 
-Query [`spotMetaAndAssetCtxs`](/reference/hyperliquid-info-spot-meta-and-asset-ctxs) for comprehensive spot data including precision requirements:
+Query [`spotMetaAndAssetCtxs`](/reference/hyperliquid-info-spot-meta-and-asset-ctxs) for spot metadata plus live prices. Chainstack nodes don't serve `spotMetaAndAssetCtxs`, so this call needs Hyperliquid's public API (`https://api.hyperliquid.xyz`); create the `Info` client with `constants.MAINNET_API_URL`. Chainstack serves `spotMeta`, which carries `szDecimals` without prices.
+
+Look tokens up by their `index` field, not by position in the `tokens` list: the two don't always match.
 
 ```python
 from hyperliquid.info import Info
+from hyperliquid.utils import constants
+
+# spotMetaAndAssetCtxs is served by the public API only
+info = Info(constants.MAINNET_API_URL, skip_ws=True)
 
 def get_spot_asset_info(info: Info, coin_field: str) -> dict:
-    """Get price and size decimals for spot assets"""
+    """Get price and size decimals for a spot pair ("@142" or "PURR/USDC")"""
 
-    # Get both metadata and live contexts
-    spot_data = info.spot_meta_and_asset_ctxs()
-    spot_meta = spot_data[0]   # Metadata (universe, tokens)
-    asset_ctxs = spot_data[1]  # Live data (prices, volumes)
+    spot_meta, asset_ctxs = info.spot_meta_and_asset_ctxs()
 
-    if coin_field.startswith("@"):
-        # Handle @index format
-        index = int(coin_field[1:])
+    # Key tokens by their index field, as the SDK does
+    tokens_by_index = {token["index"]: token for token in spot_meta["tokens"]}
 
-        if index >= len(asset_ctxs):
-            raise ValueError(f"Invalid spot index: {coin_field}")
+    pair_info = next(
+        (p for p in spot_meta["universe"]
+         if p["name"] == coin_field or f"@{p['index']}" == coin_field),
+        None
+    )
+    if not pair_info:
+        raise ValueError(f"Spot pair not found: {coin_field}")
 
-        # Get current price (try midPx first, fallback to markPx)
-        ctx = asset_ctxs[index]
-        price = float(ctx.get("midPx", ctx.get("markPx", 0)))
+    # Live data (prices, volumes) carries the pair's coin name
+    ctx = next((c for c in asset_ctxs if c["coin"] == pair_info["name"]), None)
+    if not ctx:
+        raise ValueError(f"No market data for {coin_field}")
 
-        if price <= 0:
-            raise ValueError(f"No price available for {coin_field}")
+    # Use midPx when the book has one, otherwise markPx
+    price = float(ctx.get("midPx") or ctx["markPx"])
+    if price <= 0:
+        raise ValueError(f"No price available for {coin_field}")
 
-        # Find pair metadata
-        pair_info = next(
-            (p for p in spot_meta["universe"] if p["index"] == index),
-            None
-        )
+    base_token = tokens_by_index[pair_info["tokens"][0]]
+    quote_token = tokens_by_index[pair_info["tokens"][1]]
 
-        if not pair_info:
-            raise ValueError(f"No metadata for {coin_field}")
-
-        # Get base token size decimals
-        token_indices = pair_info["tokens"]
-        base_token_index = token_indices[0]
-        token_info = spot_meta["tokens"][base_token_index]
-        size_decimals = token_info.get("szDecimals", 6)
-
-        return {
-            "coin": coin_field,
-            "price": price,
-            "szDecimals": size_decimals,
-            "name": pair_info.get("name", coin_field)
-        }
-
-    elif "/" in coin_field:
-        # Handle PAIR/USDC format - convert to @index
-        pair = next(
-            (p for p in spot_meta["universe"] if p["name"] == coin_field),
-            None
-        )
-
-        if not pair:
-            raise ValueError(f"Pair not found: {coin_field}")
-
-        # Get info using @index format
-        return get_spot_asset_info(info, f"@{pair['index']}")
-
-    else:
-        raise ValueError(f"Unsupported spot format: {coin_field}")
+    return {
+        "coin": pair_info["name"],  # "@142", or "PURR/USDC" for index 0
+        "price": price,
+        "szDecimals": base_token["szDecimals"],
+        "name": f"{base_token['name']}/{quote_token['name']}"
+    }
 ```
 
 ### Getting perpetual asset metadata
 
-Perps use a simpler structure via [`metaAndAssetCtxs`](/reference/hyperliquid-info-meta-and-asset-ctxs):
+Perps use a simpler structure via [`metaAndAssetCtxs`](/reference/hyperliquid-info-meta-and-asset-ctxs). Like the spot variant, `metaAndAssetCtxs` needs Hyperliquid's public API; Chainstack serves `meta`, which carries `szDecimals` without prices.
 
 ```python
 def get_perp_asset_info(info: Info, symbol: str) -> dict:
@@ -173,7 +157,7 @@ def get_perp_asset_info(info: Info, symbol: str) -> dict:
 
     # Get metadata
     asset_meta = meta["universe"][asset_index]
-    size_decimals = asset_meta.get("szDecimals", 8)
+    size_decimals = asset_meta["szDecimals"]
 
     # Get current price
     ctx = asset_ctxs[asset_index]
@@ -189,6 +173,8 @@ def get_perp_asset_info(info: Info, symbol: str) -> dict:
         "name": asset_meta["name"]
     }
 ```
+
+For the main perp DEX, the asset ID is the position in `meta`'s universe. HIP-3 perps, named `dex:COIN`, use asset ID `100000 + dex_index * 10000 + position` in that DEX's `meta`.
 
 ## Working with order precision
 
@@ -215,22 +201,22 @@ def calculate_order_size(target_value_usdc: float, asset_info: dict) -> float:
 ```
 
 <Warning>
-Use `math.floor`, not `round`, for size truncation. Rounding up can produce a size larger than your balance, causing order rejection. This matches the [official SDK rounding example](https://github.com/hyperliquid-dex/hyperliquid-python-sdk/blob/master/examples/rounding.py).
+Use `math.floor`, not `round`, for size truncation. Rounding up can produce a size larger than your balance, causing order rejection. The [official SDK rounding example](https://github.com/hyperliquid-dex/hyperliquid-python-sdk/blob/master/examples/rounding.py) uses `round()`, which can round a size up.
 </Warning>
 
 **Example** (from the copy trading implementation):
 
 - Target value: \$15 USDC
-- BTC spot price: \$65,000
+- UBTC spot price: \$48,600
 - Size decimals (`szDecimals`): 5
-- Raw size: 15 / 65000 = 0.000230769...
-- Valid size: `floor(0.000230769 * 100000) / 100000` = `0.00023` (5 decimals)
+- Raw size: 15 / 48600 = 0.000308641...
+- Valid size: `floor(0.000308641 * 100000) / 100000` = `0.0003` (within 5 decimals)
 
-The `szDecimals` field in metadata determines lot size precision. Query this value from `spot_meta_and_asset_ctxs()` for spot or `meta_and_asset_ctxs()` for perps.
+The `szDecimals` field in metadata determines lot size precision. Query this value from `spot_meta_and_asset_ctxs()` for spot or `meta_and_asset_ctxs()` for perps, or from `spotMeta` and `meta` when you don't need prices.
 
 ### Minimum notional value
 
-Hyperliquid enforces [minimum order values](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/orders) of \$10 (or 10 USDC for spot). The only exception is exactly closing a position with a reduce-only order. Check before placing:
+Hyperliquid enforces [minimum order values](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/error-responses) of \$10 for perps and 10 units of the quote token for spot, for example 10 USDC on a USDC pair. The only exception is exactly closing a position with a reduce-only order. Check before placing:
 
 ```python
 def validate_order_size(size: float, price: float, min_notional: float = 10.0) -> bool:
@@ -240,7 +226,7 @@ def validate_order_size(size: float, price: float, min_notional: float = 10.0) -
 
     if notional_value < min_notional:
         raise ValueError(
-            f"Order value \${notional_value:.2f} below minimum \${min_notional}"
+            f"Order value ${notional_value:.2f} below minimum ${min_notional}"
         )
 
     return True
@@ -259,21 +245,21 @@ Price precision on Hyperliquid follows [specific rules](https://hyperliquid.gitb
 - **Perpetuals** — `MAX_DECIMALS` = 6
 - **Spot** — `MAX_DECIMALS` = 8
 
-This means the allowed price decimal places depend on the asset. Examples for perpetuals:
+This means the allowed price decimal places depend on the asset. Both limits apply at once, and at many price levels the 5-significant-figure rule is the tighter one: BTC trades in five digits, so its prices must be integers even though `6 - szDecimals` allows one decimal. Examples for perpetuals, using prices from early December 2026:
 
 | Asset | `szDecimals` | Max price decimals (`6 - szDecimals`) | Example valid price |
 | --- | --- | --- | --- |
-| BTC | 5 | 1 | `97000.5` |
-| ETH | 4 | 2 | `2567.35` |
-| BNB | 3 | 3 | `625.123` |
-| ATOM | 2 | 4 | `9.1234` |
-| DYDX | 1 | 5 | `1.01234` |
-| TRX | 0 | 6 | `0.123456` |
+| BTC | 5 | 1 | `48582` |
+| ETH | 4 | 2 | `1442.6` |
+| BNB | 3 | 3 | `449.77` |
+| ATOM | 2 | 4 | `0.9959` |
+| DYDX | 1 | 5 | `0.05214` |
+| TRX | 0 | 6 | `0.26976` |
 
 **Examples of valid and invalid perpetual prices** (BTC, `szDecimals` = 5):
 
-- `97000.5` ✓ (5 sig figs, 1 decimal)
-- `97000.55` ✗ (exceeds `6 - 5 = 1` max decimal places)
+- `48582` ✓ (5 significant figures, no decimals)
+- `48582.5` ✗ (6 significant figures)
 - `123456` ✓ (integer exception—always valid)
 
 **Examples of valid and invalid perpetual prices** (general):
@@ -302,7 +288,7 @@ def format_price(price: float, sz_decimals: int, is_spot: bool = False) -> float
     return round(float(f"{price:.5g}"), max_decimals - sz_decimals)
 
 # Examples
-format_price(97123.456, sz_decimals=5)              # 97123.0 (BTC perp, max 1 decimal)
+format_price(48582.37, sz_decimals=5)               # 48582.0 (BTC perp, 5 significant figures)
 format_price(2567.891, sz_decimals=4)                # 2567.9 (ETH perp, max 2 decimals)
 format_price(0.12345678, sz_decimals=2, is_spot=True) # 0.12346 (spot, max 6 decimals)
 ```
@@ -351,7 +337,7 @@ def place_dynamic_order(
     # Round price to tick size using the correct formula
     limit_price = format_price(raw_price, asset_info["szDecimals"], is_spot)
 
-    print(f"Placing order: {order_size} {coin_field} @ \${limit_price}")
+    print(f"Placing order: {order_size} {coin_field} @ ${limit_price}")
 
     # Place order
     result = exchange.order(
@@ -382,18 +368,12 @@ def get_asset_info_safe(info: Info, coin_field: str) -> Optional[dict]:
         else:
             return get_perp_asset_info(info, coin_field)
     except Exception as e:
-        print(f"Warning: failed to get metadata for {coin_field}: {e}")
-
-        # Fallback to safe defaults
-        return {
-            "coin": coin_field,
-            "price": None,
-            "szDecimals": 8,  # Conservative default (most restrictive)
-            "name": coin_field
-        }
+        # Without metadata there is no safe size precision: skip the trade
+        print(f"Warning: failed to get metadata for {coin_field}, skipping: {e}")
+        return None
 ```
 
-Use conservative defaults when metadata is unavailable, but always warn users. A higher `szDecimals` default is safer because it produces a more precisely truncated (smaller) size via `math.floor`.
+When metadata is unavailable, skip the trade and warn the user. If you must fall back, the only safe `szDecimals` default is 0, which rounds sizes to whole units: `szDecimals` is a maximum, so a guessed higher value can produce a size with more decimals than the asset allows.
 
 ### Caching metadata
 
@@ -433,9 +413,9 @@ Refresh cache periodically or when orders get rejected.
 
 **"Order has invalid size"** (lot size violation) — size is not a multiple of `10^(-szDecimals)`. Query `szDecimals` from metadata and floor-truncate order size accordingly.
 
-**"Price must be divisible by tick size"** (price precision) — price has too many significant figures (>5) or exceeds `MAX_DECIMALS - szDecimals` decimal places. Use the `format_price` function above.
+**"Price must be divisible by tick size"** (price precision) — price has too many significant figures (>5) or exceeds `MAX_DECIMALS - szDecimals` decimal places. Round prices with `format_price` from [price precision](#price-precision-tick-size).
 
-**"Order must have minimum value of 10 USDC"** — below minimum notional value. Increase order size. Exception: exactly closing a position with reduce-only bypasses this minimum.
+**`Order must have minimum value of $10.`** (perps) or **`Order must have minimum value of 10 {quote_token}.`** (spot, with the quote token's name filled in) — below minimum notional value. Increase order size. Exception: exactly closing a position with reduce-only bypasses this minimum.
 
 **"User or API Wallet 0x1a2B3c4D5e6F7a8B9c0D1e2F3a4B5c6D7e8F9a0b does not exist"** — often caused by trailing zeros in price or size strings during signing. For example, `"0.2300"` fails where `"0.23"` succeeds. If you build order wire messages manually, use `Decimal.normalize()` to strip trailing zeros before signing. The SDK's `float_to_wire()` handles this automatically.
 
@@ -445,7 +425,7 @@ Refresh cache periodically or when orders get rejected.
 
 ## Summary
 
-Query `szDecimals` from asset metadata to calculate valid order sizes dynamically—never hardcode precision. Floor-truncate sizes to `szDecimals` decimal places. Prices must have ≤5 significant figures with max `MAX_DECIMALS - szDecimals` decimal places (where `MAX_DECIMALS` is 6 for perps, 8 for spot); integer prices are always valid. Support all asset formats (`@index`, `PAIR/USDC`, `SYMBOL`), validate minimum notional (\$10 USDC), and cache metadata to reduce API calls.
+Query `szDecimals` from asset metadata to calculate valid order sizes dynamically—never hardcode precision. Floor-truncate sizes to `szDecimals` decimal places. Prices must have ≤5 significant figures with max `MAX_DECIMALS - szDecimals` decimal places (where `MAX_DECIMALS` is 6 for perps, 8 for spot); integer prices are always valid. Support all asset formats (`@index`, `PURR/USDC`, `SYMBOL`), validate minimum notional (\$10 for perps, 10 units of the quote token for spot), and cache metadata to reduce API calls.
 
 The complete implementation is available in the [Chainstack Hyperliquid trading bot repository](https://github.com/chainstacklabs/hyperliquid-trading-bot/tree/main/learning_examples).
 

@@ -8,7 +8,7 @@ Copy trading on Hyperliquid requires more than just watching orders—you need p
 <Info>
 **Prerequisites**
 
-- Python 3.8 or higher
+- Python 3.9 or higher
 - `hyperliquid-python-sdk` installed (`pip install hyperliquid-python-sdk`)
 - [Reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) ([sign up for free](https://console.chainstack.com/))
 </Info>
@@ -19,7 +19,7 @@ Hyperliquid provides two essential WebSocket channels for monitoring trading act
 
 **`orderUpdates`** delivers `WsOrder[]` events containing order status changes—when orders are placed, modified, or canceled. This is your primary signal for mirroring trading decisions.
 
-**`userEvents`** provides `WsUserEvent` data including fills, funding payments, and liquidations. For this tutorial, the most important part is that the channel provides TWAP order updates not available in `orderUpdates`.
+**`userEvents`** provides `WsUserEvent` data: fills, funding payments, liquidations, and `nonUserCancel` events for orders that Hyperliquid canceled rather than the user. TWAP orders don't appear in either channel; they have their own `twapStates` and `userTwapHistory` subscriptions, covered in [TWAP order execution and monitoring](/docs/hyperliquid-twap-orders).
 
 Together, these channels give you a complete picture of a trader's activity:
 
@@ -48,10 +48,10 @@ Before diving into implementation, you need to understand how Hyperliquid distin
 - `SOL` — Solana perpetual
 
 **Spot markets** use two formats:
-- `@{index}` — numeric spot pair index (for example, `@0` for BTC/USDC, `@107` for HYPE/USDC)
-- `{TOKEN}/USDC` — human-readable pair names (for example, `PURR/USDC`)
+- `@{index}` — the pair's `index` in `spotMeta` (for example, `@107` for HYPE/USDC, `@142` for UBTC/USDC, the BTC spot pair)
+- `PURR/USDC` — the pair at index 0, the only pair whose coin is its name rather than `@0`
 
-Why the `@index` format? It's Hyperliquid's internal representation—more efficient for the order book engine. When you receive WebSocket events, the `coin` field typically contains the `@index` format for spot trades.
+Why the `@index` format? It's Hyperliquid's internal representation—more efficient for the order book engine. When you receive WebSocket events, the `coin` field contains the `@index` format for spot trades, except for `PURR/USDC`.
 
 This matters for copy trading because:
 1. You receive `@123` in WebSocket events
@@ -93,7 +93,7 @@ if not is_spot_order(coin_field):
 
 A leader might trade \$10,000 of BTC, but your bot has a \$1,000 budget. You need proportional sizing based on your capital allocation. But it's not just about scaling down—Hyperliquid enforces strict precision rules.
 
-According to the [official documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#order-limits):
+According to the official [tick and lot size rules](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/tick-and-lot-size):
 
 **Size precision** — Round to the asset's `szDecimals` (found in `meta` response):
 - `szDecimals = 3`: `1.001` valid, `1.0001` invalid
@@ -104,37 +104,43 @@ According to the [official documentation](https://hyperliquid.gitbook.io/hyperli
 - `szDecimals = 2`: `0.0001234` invalid (exceeds 8-2=6 decimals)
 - `1234.5` valid, `1234.56` invalid (too many sig figs)
 
-Query metadata and calculate valid sizes:
+Query metadata and calculate valid sizes. Chainstack nodes don't serve `spotMetaAndAssetCtxs`, so create the `Info` client for this call with Hyperliquid's public API, `Info(constants.MAINNET_API_URL, skip_ws=True)`. Look tokens up by their `index` field, not by position in the `tokens` list, because the two don't always match:
 
 ```python
+import math
+
 async def get_spot_asset_info(info: Info, coin_field: str) -> Optional[dict]:
     """Get real-time price and size decimals for proper order sizing"""
-    spot_data = info.spot_meta_and_asset_ctxs()
-    spot_meta = spot_data[0]
-    asset_ctxs = spot_data[1]
+    spot_meta, asset_ctxs = info.spot_meta_and_asset_ctxs()
 
-    index = int(coin_field[1:])  # "@123" -> 123
-    ctx = asset_ctxs[index]
-    price = float(ctx.get("midPx", ctx.get("markPx", 0)))
+    # Key tokens by their index field, as the SDK does
+    tokens_by_index = {token["index"]: token for token in spot_meta["tokens"]}
 
-    pair_info = next(p for p in spot_meta["universe"] if p["index"] == index)
-    token_info = spot_meta["tokens"][pair_info["tokens"][0]]
+    pair_info = next(
+        (p for p in spot_meta["universe"]
+         if p["name"] == coin_field or f"@{p['index']}" == coin_field),
+        None
+    )
+    ctx = next((c for c in asset_ctxs if pair_info and c["coin"] == pair_info["name"]), None)
+    if not pair_info or not ctx:
+        return None
+
+    price = float(ctx.get("midPx") or ctx["markPx"])
+    token_info = tokens_by_index[pair_info["tokens"][0]]
 
     return {
         "price": price,
-        "szDecimals": token_info.get("szDecimals", 6),
+        "szDecimals": token_info["szDecimals"],
         "coin": coin_field
     }
 
-# Calculate and round order size
-asset_info = await get_spot_asset_info(info, "@0")
-follower_size = round(
-    FIXED_ORDER_VALUE_USDC / asset_info["price"],
-    asset_info["szDecimals"]
-)
+# Calculate the order size, flooring so it never exceeds the budget
+asset_info = await get_spot_asset_info(info, "@142")  # UBTC/USDC
+factor = 10 ** asset_info["szDecimals"]
+follower_size = math.floor(FIXED_ORDER_VALUE_USDC / asset_info["price"] * factor) / factor
 ```
 
-**Example**: \$15 / \$65,000 BTC with `szDecimals = 5` → `0.00023076923...` rounds to `0.00023`.
+**Example**: \$15 / \$48,600 UBTC with `szDecimals = 5` → `0.000308641...` floors to `0.0003`. Flooring matters because `round()` can round a size up and exceed the balance you allocated.
 
 ## Understanding order lifecycle and state transitions
 
@@ -144,10 +150,18 @@ Orders on Hyperliquid go through a lifecycle with specific state transitions. Wh
 
 **`open` status** — A new order has been placed on the book by the leader.
 
-**`canceled` status** — Order removed from the book, either by:
-- Trader manually canceling
-- Part of a modification (old order canceled, new order created with different ID)
-- System cancellation (insufficient balance, delisting, etc.)
+**`canceled` status** — The trader removed the order from the book, either by:
+- Canceling it manually
+- Modifying it (old order canceled, new order created with different ID)
+
+**System cancel statuses** — Hyperliquid removed the order, and the status names the reason instead of `canceled`. Examples:
+- `marginCanceled` — insufficient margin to fill
+- `delistedCanceled` — the asset was delisted
+- `scheduledCancel` — the scheduled cancel deadline (dead man's switch) passed
+- `selfTradeCanceled` — self-trade prevention
+- `reduceOnlyCanceled`, `siblingFilledCanceled`, `liquidatedCanceled`, `openInterestCapCanceled`, `vaultWithdrawalCanceled`
+
+The full list is in the official [order status values](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint#query-order-status-by-oid-or-cloid). A follower order should be canceled for any of them.
 
 **`filled` status** — Order fully executed. You'll also see detailed fill information in the `userEvents` channel.
 
@@ -160,6 +174,13 @@ When a trader modifies an order on Hyperliquid (changes price or size), the exch
 This means you don't need special modification logic—simply handle cancellations and new orders:
 
 ```python
+# Statuses that take a leader order off the book without a fill
+CANCEL_STATUSES = {
+    "canceled", "marginCanceled", "vaultWithdrawalCanceled", "openInterestCapCanceled",
+    "selfTradeCanceled", "reduceOnlyCanceled", "siblingFilledCanceled",
+    "delistedCanceled", "liquidatedCanceled", "scheduledCancel",
+}
+
 async def handle_leader_order_events(data: dict, exchange: Exchange, info: Info):
     """Process order lifecycle events from leader"""
 
@@ -180,8 +201,8 @@ async def handle_leader_order_events(data: dict, exchange: Exchange, info: Info)
                 # Store mapping for future cancellations
                 order_mappings[leader_order_id] = follower_order_id
 
-        elif status == "canceled" and leader_order_id in order_mappings:
-            # Leader canceled an order - cancel our follower order
+        elif status in CANCEL_STATUSES and leader_order_id in order_mappings:
+            # Leader's order was canceled, by the leader or by the system - cancel our follower order
             follower_order_id = order_mappings[leader_order_id]
             await cancel_follower_order(exchange, follower_order_id, coin_field)
             # Remove from mapping - this order is no longer active
@@ -196,7 +217,7 @@ The [hyperliquid-python-sdk](https://github.com/hyperliquid-dex/hyperliquid-pyth
 
 ```python
 result = exchange.order(
-    name=coin_field,        # "@0" for BTC/USDC - must match WebSocket coin format
+    name=coin_field,        # "@142" for UBTC/USDC - must match WebSocket coin format
     is_buy=True,            # True for buy, False for sell
     sz=order_size,          # Calculated with proper precision from metadata
     limit_px=price,         # Limit price - protects against slippage
