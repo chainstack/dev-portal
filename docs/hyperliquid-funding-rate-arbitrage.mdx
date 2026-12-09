@@ -8,7 +8,7 @@ Funding rate arbitrage captures periodic payments between perpetual and spot mar
 <Info>
 **Prerequisites**
 
-- Python 3.8 or higher
+- Python 3.9 or higher
 - `hyperliquid-python-sdk` installed (`pip install hyperliquid-python-sdk`)
 - [Reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) ([sign up for free](https://console.chainstack.com/))
 </Info>
@@ -29,7 +29,7 @@ We'll examine a tactical approach: opening shorts minutes before funding payment
 
 ## How funding arbitrage works
 
-Perpetual contracts on Hyperliquid pay [funding every hour](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/perpetuals#funding). When the rate is positive (perp price > spot price), shorts receive payments from longs.
+Perpetual contracts on Hyperliquid pay [funding every hour](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/funding). When the rate is positive (perp price > spot price), shorts receive payments from longs.
 
 **The strategy**:
 
@@ -42,32 +42,47 @@ Perpetual contracts on Hyperliquid pay [funding every hour](https://hyperliquid.
 
 ## Finding arbitrage opportunities
 
-Not all assets exist in both spot and perp markets on Hyperliquid. BTC, ETH, SOL are available in both, but many altcoins only trade as perps. Check eligibility before attempting arbitrage:
+Not all assets exist in both spot and perp markets on Hyperliquid. Many altcoins only trade as perps, and some spot tokens carry a different name than their perp: BTC, ETH, and SOL trade on spot as UBTC, UETH, and USOL, tokens bridged by Unit. A plain intersection of spot token names and perp names misses them, so match USDC spot pairs to perps by name and map Unit tokens by dropping their `U` prefix:
 
 ```python
-async def find_arbitrage_eligible_assets():
-    response = await client.post(
-        f"{BASE_URL}/info",
-        json={"type": "spotMeta"}
-    )
-    spot_meta = response.json()
-    spot_assets = {token["name"] for token in spot_meta["tokens"]}
+from hyperliquid.info import Info
 
-    info = Info(BASE_URL, skip_ws=True)
-    meta = info.meta()
-    perp_assets = {asset["name"] for asset in meta["universe"]}
+def find_arbitrage_eligible_assets(info: Info) -> dict:
+    """Map each perp name to the USDC spot pairs that trade the same asset"""
+    spot_meta = info.spot_meta()
+    tokens_by_index = {token["index"]: token for token in spot_meta["tokens"]}
+    perp_names = {
+        asset["name"] for asset in info.meta()["universe"]
+        if not asset.get("isDelisted")
+    }
 
-    eligible = spot_assets.intersection(perp_assets)
+    eligible = {}
+    for pair in spot_meta["universe"]:
+        base = tokens_by_index[pair["tokens"][0]]
+        quote = tokens_by_index[pair["tokens"][1]]
+        if quote["name"] != "USDC":
+            continue
+
+        name = base["name"]
+        # Unit-bridged tokens carry a U prefix: UBTC is BTC, USOL is SOL
+        if name not in perp_names and (base.get("fullName") or "").startswith("Unit "):
+            name = name[1:]
+
+        if name in perp_names:
+            eligible.setdefault(name, []).append(pair["name"])
+
     return eligible
+
+# For example: {"BTC": ["@142"], "ETH": ["@151"], "SOL": ["@156"], "HYPE": ["@107"], ...}
 ```
 
-The [`spotMeta`](/reference/hyperliquid-info-spotmeta) endpoint returns all spot-tradeable tokens. The `meta()` SDK method returns perp universe data. Their intersection shows which assets support the strategy.
+The [`spotMeta`](/reference/hyperliquid-info-spotmeta) endpoint returns the spot tokens and pairs, and `meta` returns the perp universe; Chainstack nodes serve both. The result maps each perp to the spot coin you trade it against, such as `@142` for BTC. A matching name doesn't prove the same underlying asset, so check the spot token's `fullName` before you trade a pair you haven't used before.
 
 ## Calculating real profit after fees
 
 Funding rates look attractive, but trading fees create a profitability threshold. [Hyperliquid's fee structure](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees) varies by maker/taker and volume tier:
 
-**Base tier fees (0-30 day rolling volume)**:
+**Base tier fees (tier 0, under \$5M of 14-day weighted volume)**:
 
 - **Spot** — 0.070% taker / 0.040% maker
 - **Perpetuals** — 0.045% taker / 0.015% maker
@@ -105,8 +120,8 @@ To make arbitrage worthwhile, you need funding to exceed fees. Let's calculate t
 **For 1-hour position**:
 
 - Fees — 0.11% of position value
-- Required funding rate — **>0.11%/hour** (just to break even)
-- Realistic minimum — **>0.15%/hour** for meaningful profit
+- Required funding rate — **>0.11%/hour** just to break even on a single payment
+- Slippage and the bid-ask spread add to that cost, so a profitable rate has to clear the break-even by a margin
 
 **Example**: \$10,000 position, 0.05% funding rate:
 
@@ -114,15 +129,30 @@ To make arbitrage worthwhile, you need funding to exceed fees. Let's calculate t
 - Total fees — \$11.00
 - Break-even — 2.2 hours
 
-This is why arbitrageurs target rates well above 0.10%/hour to make meaningful profit on single-period positions.
+Because of these fees, single-period positions need rates well above the 0.11%/hour break-even.
 
 ## Getting current funding rates
 
-The [`metaAndAssetCtxs`](/reference/hyperliquid-info-meta-and-asset-ctxs) endpoint returns market metadata and current asset contexts, including live funding rates:
+The [`metaAndAssetCtxs`](/reference/hyperliquid-info-meta-and-asset-ctxs) endpoint returns market metadata and current asset contexts, including live funding rates.
+
+Chainstack nodes don't serve `metaAndAssetCtxs`, `l2Book`, or `predictedFundings`, so the functions in this guide that call them use Hyperliquid's public API at `https://api.hyperliquid.xyz`:
+
+```python
+import httpx
+from hyperliquid.info import Info
+from hyperliquid.utils import constants
+
+PUBLIC_API_URL = constants.MAINNET_API_URL  # https://api.hyperliquid.xyz
+client = httpx.AsyncClient()
+
+# 0.11%/hour: the maker-fee break-even for a single funding payment
+MIN_FUNDING_RATE = 0.0011
+```
 
 ```python
 async def get_funding_rates():
-    info = Info(BASE_URL, skip_ws=True)
+    # metaAndAssetCtxs is served by the public API only
+    info = Info(PUBLIC_API_URL, skip_ws=True)
     meta_and_contexts = info.meta_and_asset_ctxs()
 
     meta = meta_and_contexts[0]
@@ -135,7 +165,7 @@ async def get_funding_rates():
         funding_rate = float(asset_ctx.get("funding", "0"))
         mark_price = float(asset_ctx.get("markPx", "0"))
 
-        if funding_rate > 0.001:  # 0.1% minimum for profitability
+        if funding_rate > MIN_FUNDING_RATE:
             opportunities.append({
                 "asset": asset_name,
                 "funding_rate": funding_rate,
@@ -148,7 +178,7 @@ async def get_funding_rates():
     return opportunities
 ```
 
-The 0.001 (0.1%) threshold filters rates near the break-even point. Below this, you'd need multiple hours to overcome the 0.11% fee burden.
+The `MIN_FUNDING_RATE` threshold of 0.0011 (0.11%) is the break-even for one funding payment. Below it, you'd need multiple hours of funding to overcome the 0.11% fee burden.
 
 ## Checking market liquidity
 
@@ -157,7 +187,7 @@ High funding rates mean nothing if slippage destroys your profit margin. The [`l
 ```python
 async def check_liquidity(asset: str):
     response = await client.post(
-        f"{BASE_URL}/info",
+        f"{PUBLIC_API_URL}/info",
         json={"type": "l2Book", "coin": asset}
     )
 
@@ -195,7 +225,7 @@ The [`predictedFundings`](/reference/hyperliquid-info-predicted-fundings) endpoi
 ```python
 async def get_predicted_fundings():
     response = await client.post(
-        f"{BASE_URL}/info",
+        f"{PUBLIC_API_URL}/info",
         json={"type": "predictedFundings"}
     )
 
@@ -208,8 +238,8 @@ async def get_predicted_fundings():
 
         for exchange_info in exchange_data:
             if exchange_info[0] == 'HlPerp':
-                details = exchange_info[1]
-                if 'fundingRate' in details:
+                details = exchange_info[1]  # can be null
+                if details and 'fundingRate' in details:
                     funding_rate = float(details['fundingRate'])
                     hl_fundings.append((asset_name, funding_rate))
 
@@ -220,7 +250,7 @@ Why predicted rates matter: If current funding is 0.15% but predicted is 0.05%, 
 
 ## Execution strategy: tactical pre-funding short
 
-**The idea**: Open positions 5-10 minutes before funding payment, collect the payment, then immediately close both positions. This minimizes price exposure while capturing funding.
+**The idea**: Open positions 5–10 minutes before the funding payment, collect the payment, then immediately close both positions. This minimizes price exposure while capturing funding.
 
 **Advantages**:
 
@@ -238,7 +268,7 @@ Why predicted rates matter: If current funding is 0.15% but predicted is 0.05%, 
 
 <Steps>
   <Step title="Set timing alarm">
-    Set alarm for 10 minutes before next funding period (funding occurs at top of each hour)
+    Set an alarm for 5–10 minutes before the next funding payment (funding occurs at the top of each hour)
   </Step>
   <Step title="Verify funding rate">
     Check current funding rate is > 0.11% (minimum to overcome fees)
@@ -262,12 +292,12 @@ Funding payment received and both positions closed successfully
 </Check>
 
 <Warning>
-If spot-perp spread widens during your 15-minute window, slippage can exceed your funding profit. Only use this when spreads are tight (&lt;0.05%).
+If the spot-perp spread widens during your entry window, slippage can exceed your funding profit. Use this only when the spread is small next to the funding payment you expect.
 </Warning>
 
 ## Summary
 
-Funding rate arbitrage requires rates above 0.11%/hour (with maker orders) to overcome fees. The tactical approach—entering 10-15 minutes before funding—minimizes exposure but demands tight spreads and high rates (0.15%+). Only BTC, ETH, SOL and few other assets support spot-perp arbitrage on Hyperliquid. Monitor predicted funding rates to avoid compressed opportunities and test with small positions first.
+Funding rate arbitrage requires rates above 0.11%/hour (with maker orders) to overcome fees. The tactical approach—entering 5–10 minutes before funding—minimizes exposure but demands tight spreads and a rate clearly above that break-even. Only assets listed on both spot and perps support spot-perp arbitrage on Hyperliquid, and BTC, ETH, and SOL trade on spot as UBTC, UETH, and USOL. Monitor predicted funding rates to avoid compressed opportunities and test with small positions first.
 
 The complete implementation is available in the [Chainstack Hyperliquid trading bot repository](https://github.com/chainstacklabs/hyperliquid-trading-bot/tree/main/learning_examples).
 

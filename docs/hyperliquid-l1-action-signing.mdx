@@ -5,10 +5,10 @@ description: Implement Hyperliquid L1 action signing with EIP-712 typed data usi
 
 ## Technical overview
 
-L1 actions use a **phantom agent** construction - a temporary signing identity created from your action's hash. This provides privacy by hashing the actual data before signing.
+L1 actions use a **phantom agent** construction: the signer hashes the msgpack-encoded action, then signs a small EIP-712 `Agent` struct whose `connectionId` is that hash.
 
 <Note>
-The Hyperliquid Python SDK v0.18.0+ handles phantom agent construction internally. You don't need to implement this complexity yourself.
+The Hyperliquid Python SDK handles phantom agent construction internally, so you don't need to implement it yourself. The examples on this page use SDK 0.24.1.
 </Note>
 
 ## Key characteristics
@@ -24,14 +24,14 @@ The Hyperliquid Python SDK v0.18.0+ handles phantom agent construction internall
 
 ## What is a phantom agent?
 
-A phantom agent is a cryptographic construct that provides privacy for trading operations:
+A phantom agent is the EIP-712 struct that an L1 action signature covers. The signer builds it in these steps:
 
 <Steps>
   <Step title="Serialize action">
     Action is serialized using msgpack binary format
   </Step>
   <Step title="Append metadata">
-    Nonce and vault address (if applicable) are appended
+    The nonce, a vault address flag, and the optional `expiresAfter` timestamp are appended
   </Step>
   <Step title="Hash the data">
     Complete data is hashed with keccak256
@@ -65,15 +65,17 @@ All L1 actions use the **same signing method** `sign_l1_action()` - only the act
 
 ### Utility
 - `scheduleCancel` — Schedule order cancellation
-- `noop` — No operation (for testing)
+- `noop` — Marks the nonce as used and does nothing else
 
 ## Complete implementation example
+
+The example runs against Hyperliquid testnet, so it never touches mainnet funds. Switch `base_url` to `constants.MAINNET_API_URL` only after it works on testnet.
 
 ```python
 #!/usr/bin/env python3
 """
-L1 Action Signing Example - Demonstrates phantom agent construction
-SDK v0.18.0+
+L1 action signing example: phantom agent construction on testnet
+Hyperliquid Python SDK 0.24.1
 """
 
 from hyperliquid.exchange import Exchange
@@ -90,19 +92,22 @@ def main():
     wallet = Account.from_key(config['private_key'])
     print(f"Account: {wallet.address}")
     
-    # Initialize exchange for sending signed actions
+    # Initialize exchange for sending signed actions (testnet)
     exchange = Exchange(
         wallet=wallet,
-        base_url=constants.MAINNET_API_URL
+        base_url=constants.TESTNET_API_URL
     )
+    is_mainnet = exchange.base_url == constants.MAINNET_API_URL
     
-    # Example 1: Place an order (SDK handles signing internally)
+    # Example 1: Place an order (SDK handles signing internally).
+    # Post-only (ALO) buy far below the market: the price is illustrative,
+    # and the order either rests on the book or is rejected, never takes liquidity.
     order_result = exchange.order(
-        coin="BTC",
+        name="BTC",
         is_buy=True,
-        sz=0.01,
-        limit_px=50000,
-        order_type={"limit": {"tif": "Gtc"}},
+        sz=0.001,
+        limit_px=30000,
+        order_type={"limit": {"tif": "Alo"}},
         reduce_only=False
     )
     print(f"Order result: {order_result}")
@@ -120,7 +125,7 @@ def main():
         None,  # vault_address
         timestamp,
         None,  # expires_after
-        True   # is_mainnet
+        is_mainnet
     )
     
     print(f"\nPhantom agent signature generated:")
@@ -140,16 +145,18 @@ if __name__ == "__main__":
 
 ### Place order
 
+The price in this payload is illustrative: a post-only (ALO) buy far below the BTC market price.
+
 ```python
 action = {
     "type": "order",
     "orders": [{
-        "a": 0,  # Asset index (0 = BTC)
+        "a": 0,  # Asset index (0 = BTC on mainnet; look it up in meta)
         "b": True,  # Buy = True, Sell = False
-        "p": "50000",  # Price
-        "s": "0.01",  # Size
+        "p": "30000",  # Price
+        "s": "0.001",  # Size
         "r": False,  # Reduce-only
-        "t": {"limit": {"tif": "Gtc"}}  # Order type
+        "t": {"limit": {"tif": "Alo"}}  # Post-only
     }],
     "grouping": "na"
 }
@@ -162,7 +169,7 @@ action = {
     "type": "cancel",
     "cancels": [{
         "a": 0,  # Asset index
-        "o": 123456  # Order ID
+        "o": 630000000000  # Order ID (real order IDs exceed 2^32)
     }]
 }
 ```
@@ -173,14 +180,14 @@ action = {
 action = {
     "type": "batchModify",
     "modifies": [{
-        "oid": 123456,  # Order ID
+        "oid": 630000000000,  # Order ID
         "order": {
             "a": 0,
             "b": True,
-            "p": "51000",  # New price
-            "s": "0.01",
+            "p": "31000",  # New price, still far below the market
+            "s": "0.001",
             "r": False,
-            "t": {"limit": {"tif": "Gtc"}}
+            "t": {"limit": {"tif": "Alo"}}
         }
     }]
 }
@@ -198,6 +205,25 @@ action = {
 ```
 
 ## Technical implementation details
+
+### Action hash
+
+The phantom agent's `connectionId` is the keccak256 hash of the msgpack-encoded action plus the nonce, a vault flag, and the optional `expiresAfter`. The SDK's `action_hash` computes it:
+
+```python
+def action_hash(action, vault_address, nonce, expires_after):
+    data = msgpack.packb(action)
+    data += nonce.to_bytes(8, "big")
+    if vault_address is None:
+        data += b"\x00"
+    else:
+        data += b"\x01"
+        data += address_to_bytes(vault_address)
+    if expires_after is not None:
+        data += b"\x00"
+        data += expires_after.to_bytes(8, "big")
+    return keccak(data)
+```
 
 ### Phantom agent construction
 
@@ -233,61 +259,76 @@ types = {
 
 ## TypeScript implementation
 
+A TypeScript signer must reproduce the SDK's `action_hash` byte for byte. Use [`@msgpack/msgpack`](https://github.com/msgpack/msgpack-javascript), which encodes integers of 2^32 and above as uint64, the way the Python SDK does. `msgpack-lite` encodes those integers as float64, so any action that carries a real order ID, such as a cancel, hashes differently and the signature recovers the wrong address.
+
+```bash
+npm install ethers @msgpack/msgpack
+```
+
 ```typescript
 import { ethers } from 'ethers';
-import msgpack from 'msgpack-lite';
+import { encode } from '@msgpack/msgpack';
 
 async function signL1Action(
   privateKey: string,
-  action: any,
+  action: Record<string, unknown>,
   vaultAddress: string | null,
   nonce: number,
+  expiresAfter: number | null,
   isMainnet: boolean
 ): Promise<{ r: string; s: string; v: number }> {
-  
-  // Serialize action with msgpack
-  const actionBytes = msgpack.encode(action);
-  
-  // Append the nonce (8 bytes, big-endian), then a vault flag:
-  // 0x00 without a vault, or 0x01 followed by the 20-byte vault address
-  const data = Buffer.concat([
-    actionBytes,
-    Buffer.from(nonce.toString(16).padStart(16, '0'), 'hex'),
-    vaultAddress
-      ? Buffer.concat([Buffer.from([1]), Buffer.from(vaultAddress.slice(2), 'hex')])
-      : Buffer.from([0])
-  ]);
-  
-  // Hash to create connectionId
-  const hash = ethers.keccak256(data);
-  
-  // EIP-712 domain
+  // Serialize the action with msgpack. Key order matters, and integers
+  // such as order IDs must stay integers (uint64), not floats.
+  const actionBytes = encode(action);
+
+  // Nonce as 8 bytes, big-endian
+  const nonceBytes = Buffer.alloc(8);
+  nonceBytes.writeBigUInt64BE(BigInt(nonce));
+
+  // Vault flag: 0x00 without a vault, or 0x01 followed by the 20-byte address
+  const vaultBytes = vaultAddress
+    ? Buffer.concat([Buffer.from([1]), Buffer.from(vaultAddress.slice(2), 'hex')])
+    : Buffer.from([0]);
+
+  // Optional expiresAfter: 0x00 followed by the timestamp as 8 bytes, big-endian
+  const parts = [Buffer.from(actionBytes), nonceBytes, vaultBytes];
+  if (expiresAfter !== null) {
+    const expiresBytes = Buffer.alloc(8);
+    expiresBytes.writeBigUInt64BE(BigInt(expiresAfter));
+    parts.push(Buffer.from([0]), expiresBytes);
+  }
+
+  // The hash becomes the phantom agent's connectionId
+  const connectionId = ethers.keccak256(Buffer.concat(parts));
+
   const domain = {
     name: 'Exchange',
     version: '1',
-    chainId: 1337,  // L1 actions always use 1337
+    chainId: 1337, // L1 actions always use 1337
     verifyingContract: '0x0000000000000000000000000000000000000000'
   };
-  
+
   const types = {
     Agent: [
       { name: 'source', type: 'string' },
       { name: 'connectionId', type: 'bytes32' }
     ]
   };
-  
+
   const value = {
     source: isMainnet ? 'a' : 'b',
-    connectionId: hash
+    connectionId
   };
-  
+
   const wallet = new ethers.Wallet(privateKey);
   const signature = await wallet.signTypedData(domain, types, value);
-  
+
   const { r, s, v } = ethers.Signature.from(signature);
   return { r, s, v };
 }
 ```
+
+The function mirrors the Python SDK's `action_hash` and `sign_l1_action`, including the vault and `expiresAfter` fields. Send the signature with the same action and nonce, `{ action, nonce, signature }`, and add `vaultAddress` and `expiresAfter` to the request body when you signed with them.
 
 ## Configuration file
 
@@ -358,10 +399,10 @@ nonce = int(time.time())  # Missing milliseconds
 
 <Steps>
   <Step title="Start with noop">
-    Test with a `noop` action first - it validates signing without any side effects
+    Test with a `noop` action first. It does nothing except mark the nonce as used
   </Step>
   <Step title="Use testnet">
-    Test on testnet before mainnet: `constants.TESTNET_API_URL` or connect to a [reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/)
+    Test on testnet (`constants.TESTNET_API_URL`) before mainnet. Signed actions go to Hyperliquid's `/exchange` endpoint (`api.hyperliquid.xyz` on mainnet), which Chainstack nodes don't serve
   </Step>
   <Step title="Verify signatures">
     Check that signatures have proper r, s, v components
@@ -385,7 +426,7 @@ nonce = int(time.time())  # Missing milliseconds
 <Warning>
 **DON'T**
 - Hardcode private keys in code
-- Mix up chain IDs (1337 vs 0x66eee)
+- Sign L1 actions with any chain ID other than 1337
 - Reuse nonces across requests
 - Skip error handling
 - Use outdated SDK versions
@@ -393,7 +434,7 @@ nonce = int(time.time())  # Missing milliseconds
 
 ## Summary
 
-L1 actions use phantom agent construction for privacy - the actual data is hashed before signing. The SDK's `sign_l1_action` handles all complexity internally, making it easy to implement trading operations securely.
+L1 actions sign a phantom agent whose `connectionId` is the hash of the msgpack-encoded action, nonce, vault flag, and optional `expiresAfter`. The SDK's `sign_l1_action` handles this internally. A custom signer must reproduce the same bytes, including uint64 encoding for large integers.
 
 ## Related resources
 

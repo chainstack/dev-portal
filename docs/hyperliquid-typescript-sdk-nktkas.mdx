@@ -8,8 +8,8 @@ description: Build Hyperliquid trading and market-data apps in TypeScript with t
 <Info>
 **Prerequisites**
 
-- Node.js 18 or higher (for the built-in `fetch` and `WebSocket`)
-- `@nktkas/hyperliquid` and `viem` installed (`npm install @nktkas/hyperliquid viem`)
+- Node.js 22.12 or higher
+- `@nktkas/hyperliquid` and `viem` installed (`npm install @nktkas/hyperliquid@0.33.3 viem`)
 - [Reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) ([sign up for free](https://console.chainstack.com/))
 </Info>
 
@@ -29,6 +29,10 @@ The transports (the "how"):
 - **`WebSocketTransport`** — persistent connection for `SubscriptionClient`.
 
 You compose them: pick a client, give it a transport. Everything below follows that pattern.
+
+<Note>
+The examples use version 0.33.3, released in August 2026 and the latest release at the time of writing. For an action the SDK doesn't cover yet, sign the raw action with `signL1Action` from `@nktkas/hyperliquid/signing` and POST it to `/exchange`, as shown in [debugging signature errors](/docs/hyperliquid-debugging-signature-errors).
+</Note>
 
 ## Reading market data
 
@@ -86,38 +90,42 @@ For production frontends, use an **agent wallet** (API wallet): the user approve
 
 ## Placing and managing trades
 
-Give an `ExchangeClient` a transport and a wallet, then call action methods:
+Give an `ExchangeClient` a transport and a wallet, then call action methods. This example trades on Hyperliquid testnet; the order is a post-only (ALO) buy far below the market, so the price is illustrative and the order either rests on the book or is rejected, never takes liquidity:
 
 ```typescript
-import { ExchangeClient, HttpTransport } from "@nktkas/hyperliquid";
+import { ExchangeClient, HttpTransport, InfoClient } from "@nktkas/hyperliquid";
 import { privateKeyToAccount } from "viem/accounts";
 
 const wallet = privateKeyToAccount("0x...");
-const transport = new HttpTransport();
+const transport = new HttpTransport({ isTestnet: true });
 const exchange = new ExchangeClient({ transport, wallet });
 
-// Place a limit buy: 0.01 BTC at 95000, good-til-canceled
+// Asset indexes differ between mainnet and testnet, so look them up
+const meta = await new InfoClient({ transport }).meta();
+const btc = meta.universe.findIndex((asset) => asset.name === "BTC");
+
+// Place a post-only limit buy: 0.001 BTC at 30000
 const result = await exchange.order({
   orders: [{
-    a: 0,           // asset index (0 = BTC; look it up in info.meta())
+    a: btc,         // asset index from meta
     b: true,        // isBuy
-    p: "95000",     // price
-    s: "0.01",      // size
+    p: "30000",     // price
+    s: "0.001",     // size
     r: false,       // reduceOnly
-    t: { limit: { tif: "Gtc" } },
+    t: { limit: { tif: "Alo" } },
   }],
   grouping: "na",
 });
 console.log(result.response.data.statuses);
 
 // Cancel by asset index + order id
-await exchange.cancel({ cancels: [{ a: 0, o: 123456 }] });
+await exchange.cancel({ cancels: [{ a: btc, o: 630000000000 }] });
 
 // Adjust leverage
-await exchange.updateLeverage({ asset: 0, isCross: true, leverage: 5 });
+await exchange.updateLeverage({ asset: btc, isCross: true, leverage: 5 });
 ```
 
-The asset index (`a`) comes from the `info.meta()` universe — its position in the array. Prices and sizes are **strings**, and Hyperliquid enforces strict tick and lot precision; rounding wrong gets the order rejected. See [order precision](/docs/hyperliquid-order-precision) for the rules.
+The asset index (`a`) of a perp comes from the `info.meta()` universe — its position in the array. Spot pairs use `10000 +` the pair's `index` in `spotMeta`, and HIP-3 perps use `100000 + dexIndex * 10000 +` the asset's position in that DEX's `meta`. Prices and sizes are **strings**, and Hyperliquid enforces strict tick and lot precision; rounding wrong gets the order rejected. See [order precision](/docs/hyperliquid-order-precision) for the rules.
 
 ## Real-time data
 
@@ -145,7 +153,7 @@ await subs.orderUpdates({ user: "0x..." }, (orders) => {
 });
 ```
 
-`SubscriptionClient` also exposes `trades`, `userFills`, `userEvents`, `candle`, `bbo`, and `webData2`. For a full real-time application built on these streams, see [building a copy trading bot](/docs/hyperliquid-copy-trading-websocket).
+`SubscriptionClient` also exposes `trades`, `userFills`, `userEvents`, `candle`, `bbo`, and `webData3`. For a full real-time application built on these streams, see [building a copy trading bot](/docs/hyperliquid-copy-trading-websocket).
 
 ## Using your Chainstack node
 
@@ -175,26 +183,33 @@ Pass `isTestnet: true` to a transport (`new HttpTransport({ isTestnet: true })`)
 
 ## Error handling
 
-The SDK throws on transport failures and on unsuccessful API responses, so wrap actions in `try/catch`. Successful actions still carry a status you should check:
+The SDK throws on transport failures and on error responses, including an order whose status is an error, so wrap actions in `try/catch`. A returned order status is therefore resting, filled, or one of the strings `waitingForFill` and `waitingForTrigger`. The order below uses the testnet `exchange` and the `btc` index from the trading example:
 
 ```typescript
+import { ApiRequestError } from "@nktkas/hyperliquid";
+
 try {
   const result = await exchange.order({
-    orders: [{ a: 0, b: true, p: "95000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } } }],
+    orders: [{ a: btc, b: true, p: "30000", s: "0.001", r: false, t: { limit: { tif: "Alo" } } }],
     grouping: "na",
   });
 
   const status = result.response.data.statuses[0];
-  if ("error" in status) {
-    console.error("Order rejected:", status.error);
+  if (typeof status === "string") {
+    console.log("Status:", status); // waitingForFill or waitingForTrigger
   } else if ("resting" in status) {
     console.log("Resting order id:", status.resting.oid);
-  } else if ("filled" in status) {
+  } else {
     console.log("Filled at:", status.filled.avgPx);
   }
 } catch (err) {
-  // Network/timeout error, or the API returned an error response
-  console.error("Request failed:", err);
+  if (err instanceof ApiRequestError) {
+    // The API rejected the action, for example an order with an invalid price
+    console.error("Rejected:", err.message);
+  } else {
+    // Network or timeout error
+    console.error("Request failed:", err);
+  }
 }
 ```
 

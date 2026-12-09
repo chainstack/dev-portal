@@ -29,7 +29,7 @@ A *question* groups several outcomes, of which exactly one settles to YES and al
 
 ## Why the standard Python SDK won't work
 
-The official `hyperliquid-python-sdk` (v0.24.0, the latest release) does not know about HIP-4. The `Info` client builds its `coin_to_asset` map from `spot_meta` only — outcome encodings starting at `100_000_000` are unknown to the resolver.
+The official `hyperliquid-python-sdk` (v0.24.1) does not know about HIP-4. The `Info` client builds its `coin_to_asset` map from `spot_meta` only — outcome encodings starting at `100_000_000` are unknown to the resolver.
 
 A naive call fails:
 
@@ -40,7 +40,7 @@ info = Info("https://api.hyperliquid.xyz", skip_ws=True)
 info.l2_snapshot("#10")  # KeyError: '#10' — coin not registered
 ```
 
-The fix is small but necessary: fetch `outcomeMeta`, compute the asset id and coin string for every live outcome, and inject those entries into the SDK's resolver maps. After that, `Exchange.order(coin="#10", ...)` and `Info.l2_snapshot("#10")` work as if HIP-4 were a native concept.
+The fix is small but necessary: fetch `outcomeMeta`, compute the asset id and coin string for every live outcome, and inject those entries into the SDK's resolver maps. After that, `Exchange.order(name="#10", ...)` and `Info.l2_snapshot("#10")` work as if HIP-4 were a native concept.
 
 ## Asset ID encoding
 
@@ -326,11 +326,13 @@ On the BTC daily book, a YES bid of `0.48543` for 87 shares appears as a NO ask 
 
 ## Placing an order
 
-Once the SDK is patched, order placement is a normal `Exchange.order(...)` call:
+Once the SDK is patched, order placement is a normal `Exchange.order(...)` call. This example runs on Hyperliquid testnet, so a resting order never touches mainnet funds. Pass `HYPERLIQUID_PUBLIC_URL` instead once the flow works:
 
 ```python
-info, exchange = make_clients(private_key, address)
-btc_daily = find_recurring_binary(fetch_outcome_meta(), "BTC")
+TESTNET_URL = "https://api.hyperliquid-testnet.xyz"
+
+info, exchange = make_clients(private_key, address, base_url=TESTNET_URL)
+btc_daily = find_recurring_binary(fetch_outcome_meta(TESTNET_URL), "BTC")
 
 result = exchange.order(
     encode_coin(btc_daily, 0),    # BTC daily, side 0 (YES) — see encoding table
