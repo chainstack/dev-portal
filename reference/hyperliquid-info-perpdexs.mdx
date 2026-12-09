@@ -8,11 +8,7 @@ description: "The info endpoint with type: \"perpDexs\" retrieves information ab
 This method is available on Chainstack. Not all Hyperliquid methods are available on Chainstack, as the open-source node implementation does not support them yet — see [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
 </Info>
 
-<Note>
-The `perpDexs` call will return non-null when [HIP-3: Builder-Deployed Perpetuals](https://hyperliquid.gitbook.io/hyperliquid-docs/hyperliquid-improvement-proposals-hips/hip-3-builder-deployed-perpetuals) goes live on the mainnet.
-</Note>
-
-The `info` endpoint with `type: "perpDexs"` retrieves information about all available perpetual DEXs (Decentralized Exchanges) on the Hyperliquid ecosystem. This endpoint provides basic identification and deployment information for each perpetual DEX instance.
+The `info` endpoint with `type: "perpDexs"` retrieves every perpetual DEX on Hyperliquid: the first perp DEX and each builder-deployed perp DEX from [HIP-3: Builder-deployed perpetuals](https://hyperliquid.gitbook.io/hyperliquid-docs/hyperliquid-improvement-proposals-hips/hip-3-builder-deployed-perpetuals). For each builder-deployed DEX, it returns the deployer, fee recipient, delegated permissions, open interest caps, and funding settings.
 
 <Visibility for="humans">
 <Check>
@@ -32,20 +28,20 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 
 ## Response
 
-The response is an array of perpetual DEX information. Each element in the array can be:
+The response is an array of perp DEXs. The first element is always `null` and stands for the first perp DEX, which other requests address with `dex: ""`. Every other element is an object for one builder-deployed perp DEX:
 
-### Default DEX (first element)
+* `name` (string) — Short name of the DEX. Pass it as `dex` in other `info` requests. The DEX's asset names carry it as a prefix, for example `mkts:US500`.
+* `fullName` (string) — Full name of the DEX.
+* `deployer` (string) — Address of the DEX deployer.
+* `oracleUpdater` (string or null) — Address that updates the DEX's oracle prices, or `null` when the deployer does.
+* `feeRecipient` (string or null) — Address that receives the DEX's deployer fees, or `null` if none is set.
+* `assetToStreamingOiCap` (array) — `[asset, cap]` pairs with each asset's open interest cap, as a notional value.
+* `subDeployers` (array) — `[action, addresses]` pairs listing the addresses the deployer authorized to send each deployer action, such as `setOracle` or `haltTrading`.
+* `assetToFundingMultiplier` (array) — `[asset, multiplier]` pairs. A multiplier between 0 and 10 scales the asset's funding rate.
+* `assetToFundingInterestRate` (array) — `[asset, rate]` pairs with the 8-hour interest rate used in the asset's funding calculation, between -0.01 and 0.01.
+* `assetToFundingClamp` (array) — `[asset, clamp]` pairs with the 8-hour funding clamp, between 0 and 0.01. The clamp bounds how far the funding rate can move from the average premium toward the interest rate. The default clamp is 0.0003.
 
-* `null` — Represents the default/first perpetual DEX
-
-### Additional DEXs
-
-For non-default DEXs, each object contains:
-
-* `name` (string) — Short name of the perpetual DEX
-* `full_name` (string) — Full descriptive name of the DEX
-* `deployer` (string) — Ethereum address of the DEX deployer in 42-character hexadecimal format
-* `oracle_updater` (string or null) — Address responsible for oracle updates, or null if not applicable
+An asset array can cover only some of the DEX's assets, or none. In the example response, `assetToFundingMultiplier` is empty for `mkts`.
 
 ## Example request
 
@@ -85,29 +81,56 @@ console.log(perpDexs);
 
 ## Example response
 
+The example shows the `null` entry and one builder-deployed DEX, `mkts`. The live response lists every deployed DEX.
+
 ```json
 [
   null,
   {
-    "name": "test",
-    "full_name": "test dex",
-    "deployer": "0x5e89b26d8d66da9888c835c9bfcc2aa51813e152",
-    "oracle_updater": null
+    "name": "mkts",
+    "fullName": "Markets By Kinetiq",
+    "deployer": "0x71f0019cc7fa79e4f42587fb7b9a817d8d2429ec",
+    "oracleUpdater": null,
+    "feeRecipient": "0xbcd4071d023bf2aae484d724c130b5af6f0ca0d2",
+    "assetToStreamingOiCap": [
+      ["mkts:BVIV", "2000000.0"],
+      ["mkts:SMALL2000", "390000.0"],
+      ["mkts:US500", "2300000.0"],
+      ["mkts:USBOND", "910000.0"],
+      ["mkts:USTECH", "5000000.0"]
+    ],
+    "subDeployers": [
+      ["registerAsset", ["0x2cb0dc3ac9a528527db7cc9210b9d4e3c7f68e19", "0xc4514914debbe9caee3e8786aa29b27a05c4957c"]],
+      ["setOracle", ["0x64752ac82334692392e7f9aba941dc9ce470c46e", "0xe99202afc998c66b16c1dbb41148ed25efda86c4"]],
+      ["haltTrading", ["0xecc1e0731ca1cbd237c0564935637c4c9e899e41"]],
+      ["setMarginTableIds", ["0xecc1e0731ca1cbd237c0564935637c4c9e899e41"]],
+      ["setOpenInterestCaps", ["0xecc1e0731ca1cbd237c0564935637c4c9e899e41"]],
+      ["setFundingMultipliers", ["0xecc1e0731ca1cbd237c0564935637c4c9e899e41"]],
+      ["setMarginModes", ["0xecc1e0731ca1cbd237c0564935637c4c9e899e41"]],
+      ["setDeployerFees", ["0xecc1e0731ca1cbd237c0564935637c4c9e899e41"]],
+      ["setFundingInterestRates", ["0xe38a4ea7103894d8d29f38bfe69b5d28f038581a", "0xecc1e0731ca1cbd237c0564935637c4c9e899e41"]],
+      ["setPerpAnnotation", ["0xecc1e0731ca1cbd237c0564935637c4c9e899e41"]],
+      ["setFundingClamps", ["0xecc1e0731ca1cbd237c0564935637c4c9e899e41"]]
+    ],
+    "assetToFundingMultiplier": [],
+    "assetToFundingInterestRate": [
+      ["mkts:BVIV", "-0.00422234"],
+      ["mkts:SMALL2000", "0.0000456621"],
+      ["mkts:US500", "0.0000456621"],
+      ["mkts:USBOND", "0.0000456621"],
+      ["mkts:USTECH", "0.0000456621"]
+    ],
+    "assetToFundingClamp": [
+      ["mkts:BVIV", "0.0003"]
+    ]
   }
 ]
 ```
 
 ## Use case
 
-The `info` endpoint with `type: "perpDexs"` is essential for applications that need to:
+The `info` endpoint with `type: "perpDexs"` is useful for:
 
-* **DEX enumeration**: List available perpetual DEX instances on Hyperliquid
-* **DEX identification**: Identify DEX names and deployment information
-* **Integration mapping**: Map DEX names to their deployer addresses for integration purposes
-* **System discovery**: Discover available trading venues within the Hyperliquid ecosystem
-* **Oracle tracking**: Identify which DEXs have oracle updaters and their addresses
-* **Deployment monitoring**: Track DEX deployments and their associated addresses
-* **Multi-DEX support**: Build applications that can work with multiple DEX instances
-* **Administration tools**: Create tools for managing and monitoring DEX instances
-
-This endpoint provides basic information about the perpetual DEX ecosystem on Hyperliquid, allowing applications to discover and identify available trading venues.
+* Listing the perp DEXs to query with the `dex` parameter of other `info` requests
+* Reading a builder-deployed DEX's open interest caps and funding settings
+* Checking which addresses can update oracles or halt trading on a DEX

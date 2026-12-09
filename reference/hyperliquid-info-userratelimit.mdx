@@ -8,7 +8,7 @@ description: "Reference for the userRateLimit JSON-RPC method on the Hyperliquid
 This method is available on Chainstack. Not all Hyperliquid methods are available on Chainstack, as the open-source node implementation does not support them yet — see [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
 </Info>
 
-The `info` endpoint with `type: "userRateLimit"` retrieves detailed information about a user's API rate limit configuration and current usage on the Hyperliquid exchange. This endpoint provides essential information for managing API usage, avoiding rate limiting, and optimizing request patterns for high-frequency applications.
+The `info` endpoint with `type: "userRateLimit"` retrieves a user's address-based rate limit: the cumulative trading volume, the requests used, and the request cap. Hyperliquid applies this limit to `exchange` actions, not to `info` requests.
 
 <Visibility for="humans">
 <Check>
@@ -29,59 +29,16 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 
 ## Response
 
-The response is an object containing comprehensive rate limit information for the user:
+The response is an object with the address's request budget. Hyperliquid allows each address 1 request per 1 USDC traded cumulatively since the address was created, plus an initial buffer of 10,000 requests. Sub-accounts count as separate users.
 
-### Rate limit configuration
+* `cumVlm` (string) — Cumulative trading volume of the address, in USDC.
+* `nRequestsUsed` (integer) — Requests the address has used, minus any reserved weight: `max(0, used - reserved)`.
+* `nRequestsCap` (integer) — Request cap of the address: the 10,000-request starting buffer plus `cumVlm`.
+* `nRequestsSurplus` (integer) — Reserved weight the address has not used yet: `max(0, reserved - used)`. An address adds reserved weight with [reserveRequestWeight](/reference/hyperliquid-exchange-reserve-request-weight).
 
-* `userAddress` (string) — Address of the user (matches the requested user)
-* `rateLimitTier` (string) — Rate limit tier assigned to the user:
-  * `"standard"` — Basic rate limits for regular users
-  * `"premium"` — Enhanced limits for active traders
-  * `"vip"` — Highest limits for institutional or high-volume users
+### What happens at the cap
 
-### Limit specifications
-
-* `requestsPerSecond` (integer, optional) — Maximum allowed requests per second
-* `requestsPerMinute` (integer, optional) — Maximum allowed requests per minute
-* `requestsPerHour` (integer, optional) — Maximum allowed requests per hour
-* `burstLimit` (integer, optional) — Maximum burst requests allowed in short periods
-
-### Current usage tracking
-
-* `currentUsage` (object, optional) — Real-time API usage statistics:
-  * `requestsLastSecond` (integer) — Number of requests made in the last second
-  * `requestsLastMinute` (integer) — Number of requests made in the last minute
-  * `requestsLastHour` (integer) — Number of requests made in the last hour
-
-### Reset timing
-
-* `resetTimes` (object, optional) — When rate limit counters reset:
-  * `nextSecondReset` (integer) — Timestamp when per-second counter resets (milliseconds)
-  * `nextMinuteReset` (integer) — Timestamp when per-minute counter resets (milliseconds)
-  * `nextHourReset` (integer) — Timestamp when per-hour counter resets (milliseconds)
-
-### Status information
-
-* `isThrottled` (boolean, optional) — Whether the user is currently being rate limited
-* `upgradeAvailable` (boolean, optional) — Whether higher rate limit tiers are available
-
-### Understanding rate limits
-
-**Rate limit tiers:**
-- **Standard**: Basic limits suitable for manual trading and light automation
-- **Premium**: Enhanced limits for active algorithmic trading
-- **VIP**: Highest limits for institutional users and market makers
-
-**Time windows:**
-- **Per-second**: Short-term burst protection
-- **Per-minute**: Medium-term usage control
-- **Per-hour**: Long-term usage management
-
-**Usage optimization:**
-- Monitor current usage to stay within limits
-- Implement backoff strategies when approaching limits
-- Use reset times to optimize request timing
-- Consider rate limit upgrades for high-frequency needs
+When `nRequestsUsed` reaches `nRequestsCap`, Hyperliquid allows the address one request every 10 seconds. Cancels have a higher cap of `min(cap + 100000, cap * 2)`, so a rate-limited address can still cancel its open orders. See [Rate limits and user limits](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits) in the Hyperliquid docs for the per-IP limits.
 
 ## Example request
 
@@ -121,23 +78,21 @@ console.log(rateLimit);
 **Use your own endpoint in your code.** The code examples use a placeholder Chainstack endpoint (YOUR_CHAINSTACK_ENDPOINT) — replace it with your own Hyperliquid node endpoint from the [Chainstack console](https://console.chainstack.com/). The curl above uses a shared public endpoint for quick checks only; do not use it in production.
 </Note>
 
+## Example response
+
+```json
+{
+  "cumVlm": "190306856721.8399963379",
+  "nRequestsUsed": 65133379275,
+  "nRequestsCap": 190306866721,
+  "nRequestsSurplus": 0
+}
+```
+
 ## Use case
 
-The `info` endpoint with `type: "userRateLimit"` is essential for applications that need to:
+The `info` endpoint with `type: "userRateLimit"` is useful for:
 
-* **API usage optimization**: Monitor and optimize API request patterns to avoid rate limiting
-* **Request scheduling**: Plan API calls based on current usage and reset times
-* **Error handling**: Implement proper backoff strategies when rate limits are reached
-* **Performance monitoring**: Track API usage patterns and identify optimization opportunities
-* **Capacity planning**: Understand rate limit constraints for application design
-* **Automated trading**: Ensure trading bots operate within API usage limits
-* **High-frequency systems**: Optimize request timing for maximum throughput
-* **Usage dashboards**: Display real-time API usage and remaining capacity
-* **Tier management**: Monitor rate limit tier status and upgrade availability
-* **Compliance monitoring**: Ensure applications stay within assigned usage limits
-* **Load balancing**: Distribute API calls across time windows to maximize usage
-* **System health**: Monitor for rate limiting issues in production systems
-* **Development planning**: Design applications with rate limit considerations
-* **Cost optimization**: Balance API usage with performance requirements
-
-This endpoint is particularly valuable for algorithmic trading systems, high-frequency applications, and any automated system that makes frequent API calls to the Hyperliquid exchange. It enables proactive rate limit management and helps prevent service disruptions due to API throttling.
+* Checking how many actions an address can still send before Hyperliquid throttles it
+* Pacing a trading bot's order and cancel flow against the remaining budget
+* Deciding when to buy extra capacity with [reserveRequestWeight](/reference/hyperliquid-exchange-reserve-request-weight)
