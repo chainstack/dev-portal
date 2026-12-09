@@ -1,18 +1,14 @@
 ---
 title: "userDexAbstraction | Hyperliquid exchange"
 openapi: /openapi/hyperliquid_node_api/hypercore_exchange/exchange_user_dex_abstraction.json post /exchange
-description: "Sets the user's DEX abstraction configuration for perp DEX routing. This is being deprecated in favor of the unified account system."
+description: "The userDexAbstraction exchange action is no longer accepted. Hyperliquid removed it; use userSetAbstraction to set a user's account abstraction mode."
 ---
 
-<Info>
-You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as the open-source node implementation does not support it yet. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
-</Info>
+<Warning>
+**Removed by Hyperliquid.** The Hyperliquid API no longer recognizes the `userDexAbstraction` action — requests fail to deserialize. The replacement is [userSetAbstraction](/reference/hyperliquid-exchange-user-set-abstraction), or [agentSetAbstraction](/reference/hyperliquid-exchange-agent-set-abstraction) when an agent wallet signs. Python SDK 0.24.1 still sends this action from `Exchange.user_dex_abstraction()`, which fails.
+</Warning>
 
-<Note>
-This endpoint requires signature authentication. See our comprehensive [Authentication via Signatures guide](/docs/hyperliquid-authentication-guide) for implementation details.
-</Note>
-
-Sets the user's DEX abstraction configuration for perp DEX routing. This is being deprecated in favor of the unified account system.
+The `userDexAbstraction` action turned DEX abstraction on or off for a user or one of its sub-accounts. The user signed it as an EIP-712 user-signed action.
 
 <Visibility for="humans">
 <Check>
@@ -29,78 +25,38 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 ### Required parameters
 
 * `action` (object, required) — The action object containing:
-  * `type` (string) — Must be `"userDexAbstraction"`
-  * `dexAbstraction` (object) — DEX abstraction configuration
-* `nonce` (number, required) — Current timestamp in milliseconds (must be recent)
+  * `type` (string) — `"userDexAbstraction"`
+  * `hyperliquidChain` (string) — `"Mainnet"` or `"Testnet"`
+  * `signatureChainId` (string) — Chain ID used for signing, in hexadecimal format, for example `"0xa4b1"` for Arbitrum
+  * `user` (string) — Address in 42-character hexadecimal format; can be a sub-account of the signer
+  * `enabled` (boolean) — Whether DEX abstraction is on
+  * `nonce` (number) — Current timestamp in milliseconds; must match the top-level `nonce`
+* `nonce` (number, required) — Current timestamp in milliseconds
 * `signature` (object, required) — EIP-712 signature of the action
-
-### Optional parameters
-
-* `vaultAddress` (string, optional) — Address when trading on behalf of a vault or subaccount
 
 ## Returns
 
-Returns an object with the action status:
-
-* `status` — `"ok"` if request processed
-* `response` — Contains action result data
+The `userDexAbstraction` action now fails with HTTP 422 and a `Failed to deserialize the JSON body into the target type` error.
 
 ## Example request
-
-<CodeGroup>
 
 ```shell cURL
 curl -X POST https://api.hyperliquid.xyz/exchange \
   -H "Content-Type: application/json" \
   -d '{
-    "action": {"type": "userDexAbstraction"},
-    "nonce": 1234567890123,
+    "action": {
+      "type": "userDexAbstraction",
+      "hyperliquidChain": "Mainnet",
+      "signatureChainId": "0xa4b1",
+      "user": "0x31ca8395cf837de08b24da3f660e77761dfb974b",
+      "enabled": true,
+      "nonce": 1765300000000
+    },
+    "nonce": 1765300000000,
     "signature": {...}
   }'
 ```
 
-```python Python (hyperliquid-python-sdk)
-import eth_account
-from hyperliquid.exchange import Exchange
-from hyperliquid.utils import constants
-
-# Load the wallet that signs the action.
-wallet = eth_account.Account.from_key("YOUR_PRIVATE_KEY")
-
-# Public Hyperliquid API (this method is public-only).
-exchange = Exchange(wallet, constants.MAINNET_API_URL)
-
-result = exchange.user_dex_abstraction(
-    user=wallet.address,
-    enabled=True,
-)
-print(result)
-```
-
-```typescript TypeScript (@nktkas/hyperliquid)
-import * as hl from "@nktkas/hyperliquid";
-import { privateKeyToAccount } from "viem/accounts";
-
-// Wallet that signs the action (viem or ethers).
-const wallet = privateKeyToAccount("0xYOUR_PRIVATE_KEY");
-
-// Public Hyperliquid API (this method is public-only).
-const transport = new hl.HttpTransport();
-const client = new hl.ExchangeClient({ transport, wallet });
-
-const result = await client.userDexAbstraction({
-  user: wallet.address,
-  enabled: true,
-});
-console.log(result);
-```
-
-</CodeGroup>
-
 ## Use case
 
-* **Set user DEX abstraction** — Sets the user's DEX abstraction configuration for perp DEX routing. This is being deprecated in favor of the unified account system.
-
-<Warning>
-Always ensure your system clock is synchronized. Nonce must be within a reasonable time window of the current server time or the request will be rejected.
-</Warning>
+To set a user's account abstraction mode, sign a [userSetAbstraction](/reference/hyperliquid-exchange-user-set-abstraction) action. To read the current mode, call [userAbstraction](/reference/hyperliquid-info-user-abstraction).

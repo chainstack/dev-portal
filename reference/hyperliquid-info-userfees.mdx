@@ -8,7 +8,7 @@ description: "The info endpoint with type: \"userFees\" retrieves detailed infor
 This method is available on Chainstack. Not all Hyperliquid methods are available on Chainstack, as the open-source node implementation does not support them yet — see [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
 </Info>
 
-The `info` endpoint with `type: "userFees"` retrieves detailed information about a user's fee structure and trading costs on the Hyperliquid exchange. This endpoint provides comprehensive fee information including base rates, VIP tiers, discounts, and effective rates after all reductions are applied.
+The `info` endpoint with `type: "userFees"` retrieves a user's trading fee rates and the exchange fee schedule behind them: the user's daily volume, the base and tiered rates, and the referral and staking discounts that apply.
 
 <Visibility for="humans">
 <Check>
@@ -29,78 +29,43 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 
 ## Response
 
-The response is a comprehensive object containing detailed fee information, schedules, and user-specific rates:
+The response is an object with the user's volume, the exchange fee schedule, and the user's effective rates. Fee fields use Hyperliquid's naming: `cross` is the taker rate, for orders that cross the spread, and `add` is the maker rate, for orders that add liquidity. A negative `add` rate is a maker rebate. Rates are decimal fractions, so `0.00045` is 0.045%.
 
-### Daily volume data
+### Daily volume
 
-* `dailyUserVlm` (array) — Array of daily volume data objects:
-  * `date` (string) — Date in YYYY-MM-DD format
-  * `userCross` (string) — User's cross-margin trading volume for the day
-  * `userAdd` (string) — User's isolated/add margin trading volume for the day
-  * `exchange` (string) — Total exchange volume for the day
+* `dailyUserVlm` (array) — One entry per UTC day for the last 15 days, including the current day:
+  * `date` (string) — Date in `YYYY-MM-DD` format.
+  * `userCross` (string) — The user's taker volume for the day, in USDC.
+  * `userAdd` (string) — The user's maker volume for the day, in USDC.
+  * `exchange` (string) — Total exchange volume for the day, in USDC.
 
-### Fee schedule structure
+### Fee schedule
 
-* `feeSchedule` (object) — Complete fee schedule information:
-  * `cross` (string) — Base cross-margin taker fee rate
-  * `add` (string) — Base isolated/add margin maker fee rate
-  * `spotCross` (string) — Base spot cross-margin taker fee rate
-  * `spotAdd` (string) — Base spot isolated/add margin maker fee rate
-  * `tiers` (object) — Tiered fee structures:
-    * `vip` (array) — VIP tier configurations with volume cutoffs and reduced rates
-    * `mm` (array) — Market maker tier configurations
-  * `referralDiscount` (string) — Base referral discount percentage
-  * `stakingDiscountTiers` (array) — Staking-based discount tiers
+* `feeSchedule` (object) — The exchange fee schedule:
+  * `cross` (string) — Base perps taker rate.
+  * `add` (string) — Base perps maker rate.
+  * `spotCross` (string) — Base spot taker rate.
+  * `spotAdd` (string) — Base spot maker rate.
+  * `tiers` (object) — Volume-based tiers:
+    * `vip` (array) — Fee tiers by 14-day weighted volume. Each tier has an `ntlCutoff` volume threshold in USDC and its own `cross`, `add`, `spotCross`, and `spotAdd` rates.
+    * `mm` (array) — Maker rebate tiers. Each tier has a `makerFractionCutoff`, the user's share of 14-day weighted maker volume, and the `add` rate that applies above it.
+  * `referralDiscount` (string) — Fee discount for referred users, as a fraction.
+  * `stakingDiscountTiers` (array) — Staking discount tiers. Each tier has a `bpsOfMaxSupply` threshold, the staked HYPE in basis points of the maximum supply, and the `discount` it gives.
 
-### User-specific rates
+### User rates and discounts
 
-* `userCrossRate` (string) — User's effective cross-margin trading rate (after discounts)
-* `userAddRate` (string) — User's effective isolated/add margin trading rate (after discounts)
-* `userSpotCrossRate` (string) — User's effective spot cross-margin trading rate
-* `userSpotAddRate` (string) — User's effective spot isolated/add margin trading rate
+* `userCrossRate` (string) — The user's effective perps taker rate after tiers and discounts.
+* `userAddRate` (string) — The user's effective perps maker rate after tiers and discounts.
+* `userSpotCrossRate` (string) — The user's effective spot taker rate.
+* `userSpotAddRate` (string) — The user's effective spot maker rate.
+* `activeReferralDiscount` (string) — Referral discount currently applied to the user.
+* `activeStakingDiscount` (object) — Staking discount currently applied, with `bpsOfMaxSupply` and `discount`.
+* `trial` (object or null) — Active fee trial, or `null`.
+* `feeTrialEscrow` (string) — Amount held in escrow for a fee trial.
+* `nextTrialAvailableTimestamp` (integer or null) — When the user can start the next fee trial, in milliseconds, or `null`.
+* `stakingLink` (object or null) — Link between a staking account and a trading account, or `null` if the user has none. Queried from the trading account, it has `type` (`"requested"` or `"tradingUser"`) and `stakingUser`. Queried from the staking account, it has `type: "stakingUser"` and `tradingUser`.
 
-### Applied discounts and benefits
-
-* `activeReferralDiscount` (string) — Currently active referral discount percentage
-* `activeStakingDiscount` (object) — Currently active staking discount:
-  * `bpsOfMaxSupply` (string) — Basis points of max supply being staked
-  * `discount` (string) — Discount percentage applied
-
-### Trial and rewards
-
-* `trial` (object/null) — Trial program information (if applicable)
-* `feeTrialReward` (string) — Rewards from fee trial programs
-* `nextTrialAvailableTimestamp` (integer/null) — When next trial becomes available
-
-### Staking information
-
-* `stakingLink` (object) — Staking relationship information:
-  * `type` (string) — Type of staking link (e.g., "tradingUser")
-  * `stakingUser` (string) — Address of the linked staking user
-
-### Understanding fee structure
-
-**Cross vs Add (Isolated) margin:**
-- **Cross margin**: Uses entire account balance as collateral for positions
-- **Add/Isolated margin**: Each position has dedicated collateral
-- **Cross rates**: Generally higher due to increased risk sharing
-- **Add rates**: Lower rates to encourage isolated position management
-
-**Fee types:**
-- **Perpetuals fees**: `userCrossRate` and `userAddRate` for perpetual futures
-- **Spot fees**: `userSpotCrossRate` and `userSpotAddRate` for spot trading
-- **Market maker rebates**: Negative fees for qualifying market makers
-
-**Discount mechanisms:**
-- **Referral discounts**: Reductions based on referral program participation
-- **Staking discounts**: Fee reductions based on token staking amounts
-- **VIP tiers**: Volume-based fee reductions with specific cutoffs
-- **Trial programs**: Temporary fee benefits and rewards
-
-**Rate calculation:**
-- Base rates are modified by applicable discounts
-- User-specific rates show final effective rates after all benefits
-- Staking discounts based on percentage of maximum token supply held
+See [Fees](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees) in the Hyperliquid docs for the full tier tables.
 
 ## Example request
 
@@ -142,14 +107,22 @@ console.log(userFees);
 
 ## Example response
 
+The example trims `dailyUserVlm` to the last two days.
+
 ```json
 {
   "dailyUserVlm": [
     {
-      "date": "2025-05-23",
-      "userCross": "0.0",
-      "userAdd": "0.0", 
-      "exchange": "2852367.0770729999"
+      "date": "2026-12-08",
+      "userCross": "3140971.6899999999",
+      "userAdd": "4915924.0700000003",
+      "exchange": "5073598526.6400003433"
+    },
+    {
+      "date": "2026-12-09",
+      "userCross": "1395230.1399999999",
+      "userAdd": "2027772.3",
+      "exchange": "2246626543.5900001526"
     }
   ],
   "feeSchedule": {
@@ -165,57 +138,111 @@ console.log(userFees);
           "add": "0.00012",
           "spotCross": "0.0006",
           "spotAdd": "0.0003"
+        },
+        {
+          "ntlCutoff": "25000000.0",
+          "cross": "0.00035",
+          "add": "0.00008",
+          "spotCross": "0.0005",
+          "spotAdd": "0.0002"
+        },
+        {
+          "ntlCutoff": "100000000.0",
+          "cross": "0.0003",
+          "add": "0.00004",
+          "spotCross": "0.0004",
+          "spotAdd": "0.0001"
+        },
+        {
+          "ntlCutoff": "500000000.0",
+          "cross": "0.00028",
+          "add": "0.0",
+          "spotCross": "0.00035",
+          "spotAdd": "0.0"
+        },
+        {
+          "ntlCutoff": "2000000000.0",
+          "cross": "0.00026",
+          "add": "0.0",
+          "spotCross": "0.0003",
+          "spotAdd": "0.0"
+        },
+        {
+          "ntlCutoff": "7000000000.0",
+          "cross": "0.00024",
+          "add": "0.0",
+          "spotCross": "0.00025",
+          "spotAdd": "0.0"
         }
       ],
       "mm": [
         {
           "makerFractionCutoff": "0.005",
           "add": "-0.00001"
+        },
+        {
+          "makerFractionCutoff": "0.015",
+          "add": "-0.00002"
+        },
+        {
+          "makerFractionCutoff": "0.03",
+          "add": "-0.00003"
         }
       ]
     },
     "referralDiscount": "0.04",
     "stakingDiscountTiers": [
       {
+        "bpsOfMaxSupply": "0.0",
+        "discount": "0.0"
+      },
+      {
         "bpsOfMaxSupply": "0.0001",
         "discount": "0.05"
+      },
+      {
+        "bpsOfMaxSupply": "0.001",
+        "discount": "0.1"
+      },
+      {
+        "bpsOfMaxSupply": "0.01",
+        "discount": "0.15"
+      },
+      {
+        "bpsOfMaxSupply": "0.1",
+        "discount": "0.2"
+      },
+      {
+        "bpsOfMaxSupply": "1.0",
+        "discount": "0.3"
+      },
+      {
+        "bpsOfMaxSupply": "5.0",
+        "discount": "0.4"
       }
     ]
   },
-  "userCrossRate": "0.000315",
-  "userAddRate": "0.000105",
-  "userSpotCrossRate": "0.00049",
-  "userSpotAddRate": "0.00028",
+  "userCrossRate": "0.000144",
+  "userAddRate": "0.0",
+  "userSpotCrossRate": "0.00015",
+  "userSpotAddRate": "0.0",
   "activeReferralDiscount": "0.0",
   "trial": null,
-  "feeTrialReward": "0.0",
+  "feeTrialEscrow": "0.0",
   "nextTrialAvailableTimestamp": null,
-  "stakingLink": {
-    "type": "tradingUser",
-    "stakingUser": "0x54c049d9c7d3c92c2462bf3d28e083f3d6805061"
-  },
+  "stakingLink": null,
   "activeStakingDiscount": {
-    "bpsOfMaxSupply": "4.7577998927",
-    "discount": "0.3"
+    "bpsOfMaxSupply": "5.0",
+    "discount": "0.4"
   }
 }
 ```
 
 ## Use cases
 
-The `info` endpoint with `type: "userFees"` is essential for applications that need to:
+The `info` endpoint with `type: "userFees"` is useful for:
 
-* **Trading cost calculation**: Accurately estimate trading costs using user-specific rates
-* **Fee optimization**: Help users understand how to reduce fees through staking or referrals
-* **Profitability analysis**: Calculate net profits after accounting for actual trading fees
-* **Volume analysis**: Track daily trading volumes and exchange activity patterns
-* **Discount tracking**: Monitor active staking and referral discounts
-* **Trading strategy optimization**: Factor accurate fees into algorithmic trading decisions
-* **Fee dashboards**: Display current fee structure, discounts, and potential savings
-* **Cross vs isolated margin decisions**: Compare fee structures for different margin types
-* **Performance reporting**: Include accurate fee costs in trading performance analysis
-* **Institutional reporting**: Provide comprehensive fee transparency for clients
-* **Strategy backtesting**: Include realistic fee models in historical analysis
-* **Staking optimization**: Understand staking requirements for maximum fee discounts
-
-This endpoint provides comprehensive fee information including base rates, user-specific discounts, volume data, and staking benefits, enabling accurate cost calculations and optimization strategies on the Hyperliquid platform.
+* Estimating the cost of an order with the user's effective taker and maker rates
+* Showing a user's fee tier, staking discount, and maker rebate tier in a dashboard
+* Tracking how close a user is to the next volume tier
+* Including actual fees in profit and loss reports and backtests

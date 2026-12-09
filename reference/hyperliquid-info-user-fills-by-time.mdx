@@ -58,6 +58,7 @@ Each fill object contains the following fields:
 - `feeToken` — Token used to pay the fee (typically "USDC")
 - `builderFee` — Builder fee (optional, only present if non-zero)
 - `hash` — Transaction hash for blockchain verification
+- `twapId` — ID of the TWAP order that produced the fill, or `null` for fills outside a TWAP
 
 ### Time range filtering
 
@@ -66,22 +67,16 @@ Each fill object contains the following fields:
 - `endTime` — Inclusive end timestamp (optional, defaults to current time)
 - Time range can span any period within the available data window
 
-**Data availability:**
-- Only the 10,000 most recent fills are available
-- Older fills beyond this limit are not accessible
-- Maximum 2000 fills returned per response
-
 ### Pagination and limits
 
-**Response limits:**
-- Maximum 2000 fills per response
-- Results are ordered by time (most recent first)
-- For larger time ranges, multiple requests may be needed
+The response returns fills in time order, oldest first, with at most 2,000 fills per response. To get the rest of a range:
 
-**Pagination strategy:**
-- Use the `time` field of the last returned fill as the new `endTime`
-- Subtract 1 millisecond to avoid duplicate results
-- Continue until no more fills are returned
+1. Take the `time` of the last fill in the response.
+2. Send the same request with that value as the new `startTime`.
+3. Drop fills you already have, matched by `tid`, because several fills can share a timestamp.
+4. Stop when a response returns fewer than 2,000 fills.
+
+Only the 10,000 most recent fills of a user are available, whatever the time range.
 
 ### Asset identification
 
@@ -99,23 +94,34 @@ Each fill object contains the following fields:
 <CodeGroup>
 
 ```shell Shell
-curl -X POST \
+# Fills of the user in the last 24 hours
+jq -nc 'now * 1000 | floor | {
+  type: "userFillsByTime",
+  user: "0x31ca8395cf837de08b24da3f660e77761dfb974b",
+  startTime: (. - 86400000),
+  endTime: .
+}' | curl --fail-with-body -sS https://api.hyperliquid.xyz/info \
   -H "Content-Type: application/json" \
-  -d '{"type": "userFillsByTime", "user": "0x31ca8395cf837de08b24da3f660e77761dfb974b", "startTime": 1754380000000, "endTime": 1754380200000}' \
-  https://api.hyperliquid.xyz/info
+  --data-binary @-
 ```
 
 ```python Python (hyperliquid-python-sdk)
+import time
+
 from hyperliquid.info import Info
 from hyperliquid.utils import constants
 
 # userFillsByTime is available on the public Hyperliquid API only
 info = Info(constants.MAINNET_API_URL, skip_ws=True)
 
+# Fills of the user in the last 24 hours
+end_time = int(time.time() * 1000)
+start_time = end_time - 24 * 60 * 60 * 1000
+
 fills = info.user_fills_by_time(
     "0x31ca8395cf837de08b24da3f660e77761dfb974b",
-    1754380000000,  # startTime (ms)
-    1754380200000,  # endTime (ms)
+    start_time,
+    end_time,
 )
 print(fills)
 ```
@@ -127,10 +133,14 @@ import * as hl from "@nktkas/hyperliquid";
 const transport = new hl.HttpTransport();
 const info = new hl.InfoClient({ transport });
 
+// Fills of the user in the last 24 hours
+const endTime = Date.now();
+const startTime = endTime - 24 * 60 * 60 * 1000;
+
 const fills = await info.userFillsByTime({
   user: "0x31ca8395cf837de08b24da3f660e77761dfb974b",
-  startTime: 1754380000000, // ms
-  endTime: 1754380200000, // ms
+  startTime,
+  endTime,
 });
 console.log(fills);
 ```

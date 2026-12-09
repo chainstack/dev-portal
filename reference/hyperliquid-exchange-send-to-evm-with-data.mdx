@@ -12,7 +12,7 @@ You can only use this endpoint on the official Hyperliquid public API. It is not
 This endpoint requires signature authentication. See our comprehensive [Authentication via Signatures guide](/docs/hyperliquid-authentication-guide) for implementation details.
 </Note>
 
-Sends assets from Hyperliquid L1 to a HyperEVM address with optional calldata. Enables programmatic interactions between L1 and HyperEVM.
+Transfers a token from HyperCore to HyperEVM with an extra data payload. Instead of a plain transfer, HyperEVM calls `coreReceiveWithData` on the token's linked contract and passes it the sender, `destinationRecipient`, `destinationChainId`, amount, nonce, and `data`. The caller must make sure the token is linked and the linked contract implements `coreReceiveWithData`. See [HyperCore and HyperEVM transfers](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/hyperevm/hypercore-less-than-greater-than-hyperevm-transfers) in the Hyperliquid docs.
 
 <Visibility for="humans">
 <Check>
@@ -26,20 +26,25 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 
 ## Parameters
 
+`sendToEvmWithData` is an EIP-712 user-signed action.
+
 ### Required parameters
 
 * `action` (object, required) — The action object containing:
-  * `type` (string) — Must be `"sendToEvmWithData"`
-  * `destination` (string) — EVM recipient address
-  * `token` (string) — Token to send
-  * `amount` (string) — Amount to send
-  * `data` (string) — Optional calldata for the EVM transaction
-* `nonce` (number, required) — Current timestamp in milliseconds (must be recent)
+  * `type` (string) — `"sendToEvmWithData"`
+  * `hyperliquidChain` (string) — `"Mainnet"` or `"Testnet"`
+  * `signatureChainId` (string) — Chain ID used for signing, in hexadecimal format, for example `"0xa4b1"` for Arbitrum
+  * `token` (string) — Token as `tokenName:tokenId`, for example `"USDC:0x6d1e7cde53ba9467b783cb7c530ce054"`
+  * `amount` (string) — Amount of the token to send, for example `"1"`
+  * `sourceDex` (string) — Balance to send from: `"spot"`, `""` for the default USDC perp DEX, or a perp DEX name
+  * `destinationRecipient` (string) — Final recipient address, in the format set by `addressEncoding`
+  * `addressEncoding` (string) — `"hex"` or `"base58"`
+  * `destinationChainId` (number) — Chain ID of the final destination, passed to the linked contract
+  * `gasLimit` (number) — Gas limit for execution on the destination chain
+  * `data` (string) — Hex-encoded payload passed to the linked contract; `"0x"` for none
+  * `nonce` (number) — Current timestamp in milliseconds; must match the top-level `nonce`
+* `nonce` (number, required) — Current timestamp in milliseconds
 * `signature` (object, required) — EIP-712 signature of the action
-
-### Optional parameters
-
-* `vaultAddress` (string, optional) — Address when trading on behalf of a vault or subaccount
 
 ## Returns
 
@@ -56,8 +61,21 @@ Returns an object with the action status:
 curl -X POST https://api.hyperliquid.xyz/exchange \
   -H "Content-Type: application/json" \
   -d '{
-    "action": {"type": "sendToEvmWithData"},
-    "nonce": 1234567890123,
+    "action": {
+      "type": "sendToEvmWithData",
+      "hyperliquidChain": "Mainnet",
+      "signatureChainId": "0xa4b1",
+      "token": "USDC:0x6d1e7cde53ba9467b783cb7c530ce054",
+      "amount": "1",
+      "sourceDex": "spot",
+      "destinationRecipient": "0x31ca8395cf837de08b24da3f660e77761dfb974b",
+      "addressEncoding": "hex",
+      "destinationChainId": 42161,
+      "gasLimit": 200000,
+      "data": "0x",
+      "nonce": 1765300000000
+    },
+    "nonce": 1765300000000,
     "signature": {...}
   }'
 ```
@@ -73,10 +91,10 @@ const exchange = new ExchangeClient({ transport, wallet });
 
 // SDK signs the EIP-712 action and posts it to /exchange
 const result = await exchange.sendToEvmWithData({
-  token: "USDC",
+  token: "USDC:0x6d1e7cde53ba9467b783cb7c530ce054",
   amount: "1",
   sourceDex: "spot",
-  destinationRecipient: "0x...",
+  destinationRecipient: "0x31ca8395cf837de08b24da3f660e77761dfb974b",
   addressEncoding: "hex",
   destinationChainId: 42161,
   gasLimit: 200000,
@@ -101,10 +119,10 @@ action = {
     "type": "sendToEvmWithData",
     "signatureChainId": "0xa4b1",
     "hyperliquidChain": "Mainnet",
-    "token": "USDC",
+    "token": "USDC:0x6d1e7cde53ba9467b783cb7c530ce054",
     "amount": "1",
     "sourceDex": "spot",
-    "destinationRecipient": "0x...",
+    "destinationRecipient": "0x31ca8395cf837de08b24da3f660e77761dfb974b",
     "addressEncoding": "hex",
     "destinationChainId": 42161,
     "gasLimit": 200000,
@@ -143,7 +161,8 @@ print(resp.json())
 
 ## Use case
 
-* **Send to EVM with data** — Sends assets from Hyperliquid L1 to a HyperEVM address with optional calldata. Enables programmatic interactions between L1 and HyperEVM.
+* Bridging a token out through a linked HyperEVM contract that reads the destination chain and recipient
+* Triggering contract logic on HyperEVM in the same step as a HyperCore transfer
 
 <Warning>
 Always ensure your system clock is synchronized. Nonce must be within a reasonable time window of the current server time or the request will be rejected.
