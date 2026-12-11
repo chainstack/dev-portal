@@ -1,0 +1,95 @@
+---
+title: "Install the CLI"
+description: "Install the Chainstack CLI on macOS, Linux, or Windows with the install script, a Linux package, or a release archive, and verify the download."
+---
+
+The Chainstack CLI, `chainstack`, installs with one command on macOS, Linux, and Windows. The install script downloads the release for your system from [GitHub](https://github.com/chainstack/cli/releases), checks the download's checksum, and installs the binary. The CLI is open source under the Apache 2.0 license at [chainstack/cli](https://github.com/chainstack/cli).
+
+## How to install with the install script
+
+On macOS and Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.ps1 | iex
+```
+
+The install script puts `chainstack` in `~/.local/bin`, and on Windows in `%LOCALAPPDATA%\Programs\chainstack`:
+
+- On macOS and Linux, the script prints a reminder to add `~/.local/bin` to your `PATH` when it isn't there yet.
+- On Windows, the script adds its folder to your user `PATH` and to the current session.
+
+To install a specific version, pass it to the script, or set `CHAINSTACK_VERSION`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.sh | sh -s -- v1.0.0
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.ps1))) -Version v1.0.0
+```
+
+Check the installed version:
+
+```bash
+chainstack --version
+```
+
+## What the install script checks
+
+The install script downloads over HTTPS only and always checks the download against the release's `checksums.txt`. The script also checks that `checksums.txt` came from the CLI's release workflow:
+
+- With [cosign](https://docs.sigstore.dev) installed, the script checks the release's Sigstore signature.
+- Without cosign, with the [GitHub CLI](https://cli.github.com) installed and logged in, the script checks the download's GitHub build attestation.
+- With neither, the script says the signature wasn't checked and installs anyway.
+
+To make the script stop instead when it can't check the signature, set `CHAINSTACK_REQUIRE_SIGNATURE=1`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.sh | CHAINSTACK_REQUIRE_SIGNATURE=1 sh
+```
+
+## How to install a package or an archive
+
+Each [release](https://github.com/chainstack/cli/releases) has a file for every system:
+
+- macOS — `chainstack_<version>_macOS_universal.tar.gz`, one binary for Apple silicon and Intel Macs.
+- Linux — a `.deb`, `.rpm`, or Arch Linux package, or a `.tar.gz`, for `x86_64` or `arm64`. Install a package with your package manager, as in `sudo apt install ./chainstack_1.0.0_linux_x86_64.deb`.
+- Windows — `chainstack_<version>_windows_x86_64.zip`, or `windows_arm64`.
+
+Each archive holds only the `chainstack` binary.
+
+## How to verify a download yourself
+
+Every release signs its `checksums.txt` with Sigstore, and every archive and package has a GitHub build attestation. Download your file, `checksums.txt`, and `checksums.txt.sigstore.json` into one folder, then run in that folder:
+
+```bash
+VERSION=v1.0.0
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/chainstack/cli/.github/workflows/release.yml@refs/tags/$VERSION" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository chainstack/cli \
+  --certificate-github-workflow-trigger push
+shasum -a 256 --ignore-missing -c checksums.txt
+```
+
+cosign prints `Verified OK`, and the checksum line names your file followed by `OK`. On Linux, `sha256sum --ignore-missing -c checksums.txt` does the same as `shasum`.
+
+To check the build attestation instead, use the GitHub CLI:
+
+```bash
+gh attestation verify chainstack_1.0.0_linux_x86_64.tar.gz --repo chainstack/cli \
+  --cert-identity "https://github.com/chainstack/cli/.github/workflows/release.yml@refs/tags/v1.0.0" \
+  --source-ref refs/tags/v1.0.0 --deny-self-hosted-runners
+```
+
+## Next steps
+
+- [CLI quickstart](/docs/chainstack-cli-quickstart) — deploy a node, call it, and delete it.
+- [Authenticate the CLI](/docs/chainstack-cli-authenticate) — give the CLI your Chainstack API key.

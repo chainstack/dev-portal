@@ -1,0 +1,137 @@
+---
+title: "CLI output and errors"
+description: "How the Chainstack CLI formats results, errors, and exit codes for coding agents, scripts, and jq — JSON by default outside a terminal, a versioned output contract, and errors with a code and a hint."
+---
+
+The Chainstack CLI prints a table when you read it in a terminal and JSON when a program reads it — a coding agent, a script, a CI job, or a pipe. Results go to stdout and messages go to stderr, every list returns all its rows, and every failure has an exit code and an error object a program can act on.
+
+## How the CLI picks an output format
+
+The output format is the first of these that's set:
+
+1. `-o`, `--output` — `table`, `json`, `yaml`, or `markdown`. `--json` is short for `-o json` and gets JSON even in a terminal.
+2. `CHAINSTACK_OUTPUT` — the same values.
+3. A table when stdout is a terminal, JSON otherwise.
+
+JSON is indented in a terminal and single-line otherwise, one result per line.
+
+```bash
+chainstack nodes list                       # a table in your terminal
+chainstack nodes list | jq '.items[].id'    # JSON, because stdout is a pipe
+chainstack nodes list -o markdown           # a markdown table, for an agent to put in a reply
+```
+
+In `-o markdown`, values are escaped, so a name someone typed can't turn into an image, HTML, or a link with hidden text where the table renders.
+
+## How a coding agent should read output
+
+- To work with a result, pass `--json`, which `jq` reads. Outside a terminal JSON is the default, but some agent hosts run commands in a terminal, where the default is a table.
+- Pass `--fields id,name,…` to keep the output small, and pipe through `jq` so a large result doesn't enter the agent's context.
+- To show a result to a person, pass `-o markdown`: a table the agent can put in a reply where markdown renders. Pass it per command rather than setting `CHAINSTACK_OUTPUT=markdown` for a session, which would also change what every pipe receives.
+
+## What a list returns
+
+A list returns every row: the CLI follows the API's pages itself. In JSON and YAML, the rows come wrapped with the output's schema label and whether rows were left out:
+
+```json
+{"schema":"chainstack/v1","items":[{"id":"PR-123-456-789","name":"quickstart"}],"has_more":false}
+```
+
+- `--limit <n>` returns at most `n` rows. `has_more` is `true` only when `--limit` left rows out.
+- A list is never partial. If the CLI can't read every page, the command fails rather than return part of the list: with error code `incomplete_list` when the API's pages don't add up, or with the error of the request that failed.
+- Tables and markdown show only the rows. When `--limit` left rows out, a note on stderr says so.
+- A long list shows its progress on stderr when stderr is a terminal, and erases it once the list is read.
+
+To read the rows with `jq`, use `.items[]`:
+
+```bash
+chainstack nodes list --status running | jq -r '.items[].id'
+```
+
+## What a single resource returns
+
+`get`, `create`, and `update` return the resource, with `schema` added. `delete` returns what it deleted, since the API returns nothing:
+
+```json
+{"schema":"chainstack/v1","deleted":{"kind":"Node","id":"ND-123-456-789"}}
+```
+
+## Which output fields stay stable
+
+The `schema` label, `chainstack/v1`, names the output contract. Within version 1, a field the CLI owns is never renamed or removed, and an exit code never changes meaning. A change that breaks either comes with a new major version and a new `schema` label.
+
+The CLI owns the results it builds itself:
+
+- The `schema` label, list envelopes, dry runs, and delete results.
+- `version`, and `auth login`, `auth status`, and `auth logout`, apart from the `organization` they show.
+- The `warning`, `request`, and `error` lines on stderr.
+
+Of the API's results, the CLI owns `creator` on nodes and projects, and a node's fixed fields: `id`, `name`, `status`, `project`, `protocol`, `network`, `blockchain`, `cloud`, `region`, `provider`, `type`, `role`, `archive`, `client`, `created_at`, `auth_username`, `auth_password`, and `auth_key`.
+
+Every other field comes from the [Platform API](/reference/platform-api-getting-started) and changes if the API changes it: a node's endpoints and its other `details` keys, and the fields of projects, access rules, deployment options, and the organization.
+
+## How to choose fields
+
+`--fields` keeps only the fields you name, in every format. For tables, it picks the columns:
+
+```bash
+chainstack nodes list --fields id,name,status
+chainstack nodes get ND-123-456-789 --fields https_endpoint -o json
+```
+
+A command that changes something checks `--fields` before it sends the request, so a misspelled field fails before anything changes.
+
+## Where messages and errors go
+
+stdout carries only results. Warnings, notices, and errors go to stderr.
+
+With JSON or YAML output, stderr is JSON lines: each line is one `{"warning": …}`, `{"request": …}`, or `{"error": …}` object, so a program can parse every line. A failure prints one error:
+
+```json
+{"error":{"code":"not_found","status":404,"message":"node ND-123-456-789 wasn't found in this organization","hint":"Run `chainstack nodes list` for the organization's node ids."}}
+```
+
+- `code` — the error code, for programs. The API's codes, such as `not_found` or `throttled`, and the CLI's, such as `invalid`, `duplicate`, `protected`, or `network_error`.
+- `status` — the HTTP status, when the API answered.
+- `message` — what went wrong.
+- `hint` — the fix, if the error has one: the flag to pass or the command to run.
+- `fields` — the API's reason for each rejected field.
+- `retry_after` — on a rate limit, the seconds to wait, when the API says.
+- `outcome` — `unknown` when a write was sent and its result couldn't be confirmed.
+- `resource_id` — the resource the error is about, when one exists.
+- `detail` — with `--verbose`, the start of the API's raw response or the network error.
+
+An error doesn't repeat a value that could be a secret, such as an API key typed in the wrong place, and the API key in use is replaced by `(redacted)` anywhere it would appear. `--verbose` adds one line per HTTP request — method, path, status, and duration, never headers or bodies — and adds `detail` to a failure's error.
+
+## Exit codes
+
+| Code | Meaning | Examples |
+|---|---|---|
+| `0` | Success | — |
+| `1` | Fix the command or its input | A bad flag; a resource that doesn't exist; a duplicate name; a delete without `--yes` outside a terminal; a declined confirmation |
+| `2` | A transient or server problem | A server error; a rate limit; a network failure; a timeout; a list that couldn't be fetched completely; a write whose result couldn't be confirmed |
+| `4` | A missing or rejected API key | No key stored or set; a key the API rejects |
+| `130` | Interrupted by Ctrl-C | A shell shows `143` after a SIGTERM |
+
+A read that exits `2` is safe to run again. After `2` or `130`, a write's error says whether the change may have been made — see [What happens when the result of a change is unknown](/docs/chainstack-cli-make-changes-safely#what-happens-when-the-result-of-a-change-is-unknown).
+
+## How rate limits are handled
+
+When the API rate-limits a read and asks for a wait of 30 seconds or less, the CLI waits and retries once. Otherwise, and always for writes, the command exits `2` with code `throttled` and `retry_after`, the seconds to wait before running the command again.
+
+## How to act on an exit code
+
+A script or an agent can branch on the exit code:
+
+```bash
+code=0
+chainstack nodes get ND-123-456-789 > node.json || code=$?
+case $code in
+  0) echo "found" ;;
+  1) echo "fix the command" ;;
+  2) echo "transient: try again" ;;
+  4) echo "set CHAINSTACK_API_KEY" ;;
+esac
+```
+
+Writes have rules of their own — dry runs, confirmations, duplicates, and results that can't be confirmed. See [Make changes safely with the CLI](/docs/chainstack-cli-make-changes-safely).
