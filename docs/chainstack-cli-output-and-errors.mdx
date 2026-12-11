@@ -1,9 +1,9 @@
 ---
-title: "CLI output and scripting"
-description: "How the Chainstack CLI formats results, errors, and exit codes for scripts, CI jobs, and jq, which output fields stay stable, and how to run writes unattended."
+title: "CLI output and errors"
+description: "How the Chainstack CLI formats results, errors, and exit codes for coding agents, scripts, and jq — JSON by default outside a terminal, a versioned output contract, and errors with a code and a hint."
 ---
 
-The Chainstack CLI prints a table when you read it in a terminal and JSON when a program reads it — a pipe, a script, a CI job, or an AI agent. Results go to stdout and messages go to stderr, every list returns all its rows, and every failure has an exit code and an error object a program can act on.
+The Chainstack CLI prints a table when you read it in a terminal and JSON when a program reads it — a coding agent, a script, a CI job, or a pipe. Results go to stdout and messages go to stderr, every list returns all its rows, and every failure has an exit code and an error object a program can act on.
 
 ## How the CLI picks an output format
 
@@ -22,6 +22,12 @@ chainstack nodes list -o markdown           # a markdown table, for an agent to 
 ```
 
 In `-o markdown`, values are escaped, so a name someone typed can't turn into an image, HTML, or a link with hidden text where the table renders.
+
+## How a coding agent should read output
+
+- To work with a result, pass `--json`, which `jq` reads. Outside a terminal JSON is the default, but some agent hosts run commands in a terminal, where the default is a table.
+- Pass `--fields id,name,…` to keep the output small, and pipe through `jq` so a large result doesn't enter the agent's context.
+- To show a result to a person, pass `-o markdown`: a table the agent can put in a reply where markdown renders. Pass it per command rather than setting `CHAINSTACK_OUTPUT=markdown` for a session, which would also change what every pipe receives.
 
 ## What a list returns
 
@@ -107,53 +113,19 @@ An error doesn't repeat a value that could be a secret, such as an API key typed
 | `4` | A missing or rejected API key | No key stored or set; a key the API rejects |
 | `130` | Interrupted by Ctrl-C | A shell shows `143` after a SIGTERM |
 
-A read that exits `2` is safe to run again. After `2` or `130`, a write's error says whether the change may have been made — see [How to run writes from scripts](#how-to-run-writes-from-scripts).
+A read that exits `2` is safe to run again. After `2` or `130`, a write's error says whether the change may have been made — see [What happens when the result of a change is unknown](/docs/chainstack-cli-make-changes-safely#what-happens-when-the-result-of-a-change-is-unknown).
 
 ## How rate limits are handled
 
 When the API rate-limits a read and asks for a wait of 30 seconds or less, the CLI waits and retries once. Otherwise, and always for writes, the command exits `2` with code `throttled` and `retry_after`, the seconds to wait before running the command again.
 
-## How to run writes from scripts
+## How to act on an exit code
 
-Writes — `create`, `update`, and `delete` — are built to run unattended, in non-interactive use from a script, a CI job, or an agent:
-
-- `--dry-run` runs the command's read-only checks and prints the request it would send and the organization it would change, without sending the change.
-- Names and IDs are checked before any request, and an access rule's value before the change is sent. A node or project name has at most 255 characters and at least one visible character; an ID has only letters, digits, and `-`.
-- A delete, and deactivating an access rule, ask for confirmation in a terminal. Outside a terminal they need `--yes`, and fail without it.
-- Deleting a node that wasn't created with an API key — one created on the Chainstack console, or one with no recorded creator — also needs `--allow-console-created` with `--yes` or outside a terminal. Without it, the delete fails with code `protected`.
-- The CLI never retries a write on its own.
-
-### How duplicates are handled
-
-A create refuses a name already in use — a node's name in its project, a project's name, or an access rule's value on its node — with code `duplicate` and the existing resource's ID in `resource_id`. A rename refuses one too.
-
-- `--reuse-existing` returns the existing resource instead of creating one, so running the same create again — after a timeout, or in a re-run CI job — is safe. `nodes create` returns a node only if the node runs on the network you asked for; a node with that name on another network is refused as a duplicate.
-- `--allow-duplicate` creates a second one anyway.
-
-Give each task its own name. The check doesn't cover two creates of the same name at the same moment: both can pass the check.
-
-### What happens when a write's result is unknown
-
-A write can be sent and get no full answer — no answer in time (2 minutes for a node or project create, 30 seconds for other writes), a dropped connection, or a server error. For a node or project create, the CLI then looks for the new resource by name for up to 2 more minutes; `nodes create --allow-duplicate` doesn't look:
-
-- With `--reuse-existing`, a resource the CLI finds by that name is returned, and the command exits `0`.
-- Otherwise the command exits `2` with `"outcome": "unknown"`, a message saying what the CLI found, and a `hint` naming the command that shows whether the change was made.
-
-Check before running the write again. When the error says it isn't known whether the resource was made, wait a few minutes before checking: the API can take minutes to finish a create. Ctrl-C during a write exits `130` with the same outcome.
-
-### Example: create a node a CI job can re-run
-
-```bash
-set -euo pipefail
-ID=$(chainstack nodes create --name "ci-$GITHUB_RUN_ID" --project PR-123-456-789 \
-  --network ethereum-sepolia-testnet --wait --reuse-existing | jq -r .id)
-```
-
-Act on the exit code:
+A script or an agent can branch on the exit code:
 
 ```bash
 code=0
-chainstack nodes get "$ID" > node.json || code=$?
+chainstack nodes get ND-123-456-789 > node.json || code=$?
 case $code in
   0) echo "found" ;;
   1) echo "fix the command" ;;
@@ -161,3 +133,5 @@ case $code in
   4) echo "set CHAINSTACK_API_KEY" ;;
 esac
 ```
+
+Writes have rules of their own — dry runs, confirmations, duplicates, and results that can't be confirmed. See [Make changes safely with the CLI](/docs/chainstack-cli-make-changes-safely).

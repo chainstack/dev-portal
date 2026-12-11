@@ -1,20 +1,31 @@
 ---
 title: "Chainstack CLI"
 sidebarTitle: "Overview"
-description: "The Chainstack CLI, chainstack, creates and manages Chainstack projects, nodes, and access rules from a terminal, a script, CI, or an AI agent. Set it up yourself or hand the setup to your agent."
+description: "The Chainstack CLI, chainstack, is an agent-native command-line interface for Chainstack: coding agents, scripts, CI jobs, and people use it to create and manage projects, nodes, and access rules."
 ---
 
-The Chainstack CLI, `chainstack`, creates and manages your Chainstack projects, nodes, and node access rules from a terminal, a script, a CI job, or an AI agent. The CLI is built for people and agents alike: a table when you read it in a terminal, JSON when a program reads it, and guardrails on every change. The CLI is open source at [chainstack/cli](https://github.com/chainstack/cli).
+The Chainstack CLI, `chainstack`, creates and manages your Chainstack projects, nodes, and node access rules. The CLI is built for coding agents and the people who work with them: hand the setup to your agent, or run the CLI yourself in a terminal, a script, or CI. The CLI is open source at [chainstack/cli](https://github.com/chainstack/cli).
 
-## Set up the CLI with your AI agent
+## Set up the CLI with your coding agent
 
 Copy this prompt into a coding agent that can run commands in your terminal:
 
 <Prompt description="Set up the Chainstack CLI" actions={["copy"]}>
-Set me up with the Chainstack CLI. Fetch https://docs.chainstack.com/docs/chainstack-cli.md and follow its agent instructions.
+Set me up with the Chainstack CLI. Fetch docs.chainstack.com/docs/chainstack-cli.md and follow its agent instructions.
 </Prompt>
 
 The agent asks before it installs the CLI and its agent skill, then asks you to sign in with your Chainstack API key in your own terminal, so the key never passes through the chat. The steps the agent follows are in [Agent instructions](#agent-instructions).
+
+## What makes the CLI agent-native
+
+The CLI treats a coding agent as its main user, and the same behavior serves scripts, CI jobs, and people:
+
+- Output a program can read. Whenever a program reads the output, it's JSON, under a versioned contract: within `chainstack/v1`, the fields the CLI owns are never renamed or removed. See [CLI output and errors](/docs/chainstack-cli-output-and-errors).
+- Errors an agent can act on. Every failure has an exit code to branch on, and an error with a code and, where the CLI knows it, a hint naming the fix. See [Exit codes](/docs/chainstack-cli-output-and-errors#exit-codes).
+- Changes it can rehearse and repeat. `--dry-run` shows a change before it's sent, and `--reuse-existing` makes running the same create again safe. See [Make changes safely with the CLI](/docs/chainstack-cli-make-changes-safely).
+- No destructive change by accident. Outside a terminal, a delete or a deactivation needs `--yes`, and a write whose result can't be confirmed says so instead of being retried.
+- Secrets kept out of the transcript. You sign in from your own terminal, endpoint tokens are masked unless asked for, and the API key is replaced by `(redacted)` anywhere it would appear. See [CLI security and behavior](/docs/chainstack-cli-security).
+- A skill that teaches the CLI. The repository ships an agent skill, [`SKILL.md`](https://github.com/chainstack/cli/blob/main/skills/chainstack-cli/SKILL.md), with the commands, how to read output, the exit codes, and the rules for changes. The agent setup installs it.
 
 ## Set up the CLI yourself
 
@@ -22,21 +33,15 @@ The agent asks before it installs the CLI and its agent skill, then asks you to 
 2. [Authenticate the CLI](/docs/chainstack-cli-authenticate) with a Chainstack API key.
 3. Follow the [CLI quickstart](/docs/chainstack-cli-quickstart) to deploy a node, call it, and delete it.
 
-## How the CLI, the MCP server, and the API differ
+## When to use the CLI, the MCP server, or the API
 
-The CLI, the [Chainstack MCP server](/docs/chainstack-mcp-server), and the [Platform API](/reference/platform-api-getting-started) all manage projects, nodes, and access rules with the same API key. They differ in who uses them and what else they do:
-
-- The CLI is a program you install, for people at a terminal, scripts, CI jobs, and AI agents that run shell commands. Its JSON output pipes into `jq` and other tools. Every change has `--dry-run`, creates and renames refuse names already in use, and deletes ask for confirmation.
-- The MCP server is a remote server for AI agents, with nothing to install, and works in any MCP host, with or without a shell. Beyond projects and nodes, it searches the Chainstack docs, checks platform status and pricing, tops up testnet addresses from the [faucet](/docs/faucets), and sends messages to the Chainstack team.
-- The Platform API is for your own code calling Chainstack over HTTP.
-
-[Use the CLI from AI agents](/docs/chainstack-cli-agents) covers when an agent should use the CLI or the MCP server.
+The [Chainstack MCP server](/docs/chainstack-mcp-server) and the [Platform API](/reference/platform-api-getting-started) manage the same projects, nodes, and access rules with the same API key. Which one fits, and what each does beyond the others, is in [CLI, MCP server, or Platform API](/docs/cli-mcp-server-or-platform-api).
 
 ## Learn more
 
 - The [command reference](/reference/cli/chainstack) — every command and flag, the same text as `chainstack --help`.
-- [CLI output and scripting](/docs/chainstack-cli-output-and-scripting) — JSON output, `jq`, exit codes, errors, and running writes from scripts.
-- [Use the CLI from AI agents](/docs/chainstack-cli-agents) — how agents read results, and the guardrails on unattended changes.
+- [CLI output and errors](/docs/chainstack-cli-output-and-errors) — output formats, the output contract, errors, and exit codes.
+- [Make changes safely with the CLI](/docs/chainstack-cli-make-changes-safely) — dry runs, confirmations, duplicates, unknown results, and a CI example.
 - [CLI security and behavior](/docs/chainstack-cli-security) — what the CLI connects to, stores, prints, and sends.
 
 ## Agent instructions
@@ -50,16 +55,42 @@ Use the CLI when the user asks to create, find, change, or delete Chainstack pro
 Before you install anything, tell the user what you'll install and where — the CLI in step 2, the skill in step 3 — and wait for the user to agree. If the user declines, stop, and point them to [Install the CLI](/docs/chainstack-cli-install).
 
 1. **Check for the CLI.** Run `chainstack --version`. If it prints version 1.0.0 or later, go to step 3.
-2. **Install the CLI.** On macOS or Linux, run `curl -fsSL https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.sh | sh`. On Windows, in PowerShell, run `irm https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.ps1 | iex`. The script installs to `~/.local/bin`, or `%LOCALAPPDATA%\Programs\chainstack` on Windows. If `chainstack --version` then fails, run the CLI by its full path for the rest of the session — `~/.local/bin/chainstack`, or on Windows `& "$env:LOCALAPPDATA\Programs\chainstack\chainstack.exe"` — and tell the user to add the folder to `PATH` in their shell profile.
-3. **Install the agent skill.** Download the CLI's skill, so later sessions know its commands, output, and rules for changes. For Claude Code:
+2. **Install the CLI.** Run the install script for the user's system:
+
+   <CodeGroup>
+
+   ```bash macOS and Linux
+   curl -fsSL https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.sh | sh
+   ```
+
+   ```powershell Windows
+   irm https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.ps1 | iex
+   ```
+
+   </CodeGroup>
+
+   Then run `chainstack --version`. If the command isn't found, the install folder isn't on `PATH` yet: run the CLI by its full path for the rest of the session, and tell the user to add the folder to `PATH` in their shell profile.
+
+   <CodeGroup>
+
+   ```bash macOS and Linux
+   ~/.local/bin/chainstack --version
+   ```
+
+   ```powershell Windows
+   & "$env:LOCALAPPDATA\Programs\chainstack\chainstack.exe" --version
+   ```
+
+   </CodeGroup>
+3. **Install the agent skill.** Save the CLI's skill as `chainstack-cli/SKILL.md` in the skills directory you read, so later sessions know the CLI's commands, output, and rules for changes. Replace `SKILLS_DIR` with that directory:
 
    ```bash
-   mkdir -p ~/.claude/skills/chainstack-cli
-   curl -fsSL -o ~/.claude/skills/chainstack-cli/SKILL.md \
+   mkdir -p SKILLS_DIR/chainstack-cli
+   curl -fsSL -o SKILLS_DIR/chainstack-cli/SKILL.md \
      https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/skills/chainstack-cli/SKILL.md
    ```
 
-   For another agent, save `SKILL.md` in a `chainstack-cli` folder in the skills directory that agent reads. The skill may not load until the agent's next session.
+   If you don't support skills, skip this step. The skill may not load until your next session.
 4. **Check for a key.** Run `chainstack auth status`. If it shows an organization, the CLI is already signed in: go to step 6.
 5. **Ask the user to sign in.** Tell the user to:
    1. Create an API key on Chainstack at **Settings** > **API keys** — see [Create API key](/reference/platform-api-getting-started#create-api-key).
@@ -84,4 +115,4 @@ Before you install anything, tell the user what you'll install and where — the
 - Exit code `2` on a read: run it again; on `throttled`, wait `retry_after` seconds first. On a write, don't run it again when `outcome` is `unknown` or `resource_id` is set: do what the `hint` says, such as checking whether the change was made.
 - Exit code `4`: the key is missing or rejected. If the `hint` names `CHAINSTACK_API_KEY`, the exported key was rejected: ask the user to unset it, remove it from their shell profile, and restart this agent session. Otherwise, ask the user to sign in again, as in step 5.
 
-The full reference for errors and exit codes is in [CLI output and scripting](/docs/chainstack-cli-output-and-scripting).
+The full reference for errors and exit codes is in [CLI output and errors](/docs/chainstack-cli-output-and-errors), and for changes in [Make changes safely with the CLI](/docs/chainstack-cli-make-changes-safely).
