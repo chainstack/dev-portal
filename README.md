@@ -15,7 +15,7 @@ Browse and search [docs.chainstack.com](https://docs.chainstack.com/) as you wou
 * Page menu — every page has a menu to copy or view it as Markdown, open it in ChatGPT, Claude, Perplexity, or Grok, or connect it to Cursor or VS Code.
 * This repository — it's public, so agents can read the MDX source directly.
 
-The docs-only [Developer Portal MCP server](https://docs.chainstack.com/docs/developer-portal-mcp-server) at `https://docs.chainstack.com/mcp` still works but is deprecated in favor of the Chainstack MCP server.
+The docs-only MCP server at `https://docs.chainstack.com/mcp` still works but is deprecated in favor of the [Chainstack MCP server](https://docs.chainstack.com/docs/chainstack-mcp-server).
 
 ## Contributing
 
