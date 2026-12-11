@@ -1,0 +1,66 @@
+---
+title: "Authenticate the CLI"
+description: "Give the Chainstack CLI your API key — at a prompt, from stdin, or through CHAINSTACK_API_KEY in CI — and check or remove it."
+---
+
+The Chainstack CLI authenticates every request with a Chainstack API key. Store a key with `chainstack auth login`, or set `CHAINSTACK_API_KEY`, which overrides the stored key and is the usual choice in CI. To create a key, see [Create API key](/reference/platform-api-getting-started#create-api-key).
+
+An API key acts for your whole organization: a command that uses the key can create and delete nodes in any project.
+
+## How to store a key
+
+`chainstack auth login` checks the key with the Chainstack API and stores the key. A key the API rejects isn't stored.
+
+The command takes the key from the first of these that's present:
+
+1. `--api-key <key>` — avoid it: the key lands in your shell history and the process list.
+2. `--api-key-stdin` — reads the key from stdin. Refused when stdin is a terminal.
+3. A prompt that doesn't echo the key, when stdin and stderr are both a terminal. The prompt appears even when `CHAINSTACK_API_KEY` is set, so an exported key that no longer works doesn't stop you from storing a new one.
+4. `CHAINSTACK_API_KEY`.
+
+```bash
+# Prompt for the key
+chainstack auth login
+
+# Pipe the key in, for example from a secret manager
+printf %s "$KEY" | chainstack auth login --api-key-stdin
+```
+
+`--no-verify` stores the key without checking it.
+
+## How to use a key in CI
+
+Set `CHAINSTACK_API_KEY` from your CI system's secret store. Every command reads the variable, nothing is written to disk, and the variable takes precedence over a stored key:
+
+```bash
+export CHAINSTACK_API_KEY="$CHAINSTACK_API_KEY_SECRET"
+chainstack nodes list
+```
+
+Every command warns when `CHAINSTACK_API_KEY` overrides a different stored key. If the API rejects the exported key, unset `CHAINSTACK_API_KEY` and remove it from your shell profile.
+
+## How to check which key is in use
+
+`chainstack auth status`, also `chainstack auth whoami`, checks the key with the Chainstack API on every run. The command shows the organization the key belongs to, the API URL, the key's public prefix, and where the key came from — `env` for `CHAINSTACK_API_KEY`, `file` for a stored key:
+
+```bash
+chainstack auth status -o json
+```
+
+```json
+{"schema":"chainstack/v1","organization":{"id":"RG-123-456","name":"Acme"},"api_url":"https://api.chainstack.com","key_prefix":"abc123","key_source":"file"}
+```
+
+The key's public prefix is the part of the key before the dot. No command prints the whole key.
+
+## How to remove the stored key
+
+`chainstack auth logout` deletes the stored key, and succeeds even when no key is stored. `CHAINSTACK_API_KEY` isn't affected: if the variable is set, commands keep using it.
+
+## Where the key is stored
+
+The key is stored in plaintext at `$XDG_CONFIG_HOME/chainstack/config.yaml`, or `~/.config/chainstack/config.yaml` when `XDG_CONFIG_HOME` isn't set — on macOS too. The file is readable only by you (`0600`), in a directory only you can open (`0700`).
+
+## What happens without a valid key
+
+A command run with no key, or with a key the API rejects, exits with code `4`, and the error names the fix. The exit codes are listed in [CLI output and scripting](/docs/chainstack-cli-output-and-scripting#exit-codes).

@@ -1,0 +1,58 @@
+---
+title: "Use the CLI from AI agents"
+description: "When an AI agent should use the Chainstack CLI instead of the MCP server, how it should read results, and the guardrails that keep unattended node changes safe."
+---
+
+The Chainstack CLI is built for AI agents as much as for people: its output is JSON whenever a program reads it, every failure has an exit code and an error with a fix, and destructive changes need an explicit flag outside a terminal. Use the CLI wherever an agent has a shell; use the [Chainstack MCP server](/docs/chainstack-mcp-server) when the agent runs in an MCP host without one.
+
+## When to use the CLI or the MCP server
+
+The CLI and the [Chainstack MCP server](/docs/chainstack-mcp-server), a Model Context Protocol (MCP) server, call the same Platform API with the same API key. They differ in where an agent can reach them:
+
+- The CLI runs anywhere a shell does — a coding agent in a repository, a CI job, a cron job, a Dockerfile — with nothing to configure in an MCP host.
+- The CLI composes with other tools. In `chainstack nodes list | jq -r '.items[].id'`, the full list never enters the agent's context; only the IDs do.
+- The MCP server needs no install, and works in hosts that have no shell, such as Claude.ai or ChatGPT.
+
+## How to teach an agent the CLI
+
+The CLI's repository includes an agent skill, [`skills/chainstack-cli/SKILL.md`](https://github.com/chainstack/cli/blob/main/skills/chainstack-cli/SKILL.md). The skill covers the commands, how to read output, the exit codes, and the rules for writes, so an agent can start without reading `--help`. Add the skill to an agent that supports skills.
+
+Every command also explains itself in `--help`: what the command does and returns, runnable examples, and each flag's values and default. The same text is the [command reference](/reference/cli/chainstack).
+
+## How an agent should read results
+
+- To work with a result, rely on the default: outside a terminal the output is JSON, and `jq` reads it. Pass `--fields id,name,…` to keep the output small.
+- To show a result to a person, pass `-o markdown`: a table the agent can put in a reply where markdown renders.
+
+Pass `-o markdown` per command rather than setting `CHAINSTACK_OUTPUT=markdown` for a whole session, which would also change what every pipe receives.
+
+## What keeps unattended changes safe
+
+An API key acts for the whole organization, so an agent with a key can create and delete any node. The CLI adds guardrails on every change:
+
+- `--dry-run` shows the request a change would send, the organization it would change, and the checks it ran, without sending anything.
+- Deleting, and deactivating access rules, fail outside a terminal unless the command has `--yes`, so an agent has to mean it.
+- Deleting a node that someone created on the Chainstack console, rather than with an API key, also needs `--allow-console-created`.
+- A create refuses a name already in use. With `--reuse-existing`, running the same create again returns the existing resource instead of making a second one.
+- Endpoint URLs and credentials are masked unless the command has `--show-credentials`, so auth tokens don't end up in an agent's transcript by accident. The API key itself is replaced by `(redacted)` anywhere it would appear in the output.
+- A change whose result can't be confirmed exits with `"outcome": "unknown"` and the command to check it with. The CLI never retries a change on its own.
+
+The exit codes and error fields are in [CLI output and scripting](/docs/chainstack-cli-output-and-scripting).
+
+## How to provision, test, and destroy a node in CI
+
+A CI job, or an agent working the same way, can create a node, test against the node, and delete the node even when the test fails:
+
+```bash
+set -euo pipefail
+export CHAINSTACK_API_KEY="$CHAINSTACK_API_KEY_SECRET"
+
+ID=$(chainstack nodes create --name "ci-$GITHUB_RUN_ID" --project PR-123-456-789 \
+  --network ethereum-sepolia-testnet --wait --reuse-existing | jq -r .id)
+trap 'chainstack nodes delete "$ID" --yes' EXIT
+
+ENDPOINT=$(chainstack nodes get "$ID" --show-credentials --fields https_endpoint | jq -r .https_endpoint)
+npm test -- --rpc "$ENDPOINT"
+```
+
+Name the node after the CI run, so separate runs don't collide. With `--reuse-existing`, a re-run of the same job picks up the node an earlier attempt created instead of failing on the duplicate name.

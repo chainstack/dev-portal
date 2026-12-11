@@ -1,0 +1,160 @@
+---
+title: "CLI output and scripting"
+description: "How the Chainstack CLI formats results, errors, and exit codes for scripts, CI jobs, and jq, which output fields stay stable, and how to run writes unattended."
+---
+
+The Chainstack CLI prints a table when you read it in a terminal and JSON when a program reads it — a pipe, a script, a CI job, or an AI agent. Results go to stdout and messages go to stderr, every list returns all its rows, and every failure has an exit code and an error object a program can act on.
+
+## How the CLI picks an output format
+
+The output format is the first of these that's set:
+
+1. `-o`, `--output` — `table`, `json`, `yaml`, or `markdown`. `--json` is short for `-o json` and gets JSON even in a terminal.
+2. `CHAINSTACK_OUTPUT` — the same values.
+3. A table when stdout is a terminal, JSON otherwise.
+
+JSON is indented in a terminal and single-line otherwise, one result per line.
+
+```bash
+chainstack nodes list                       # a table in your terminal
+chainstack nodes list | jq '.items[].id'    # JSON, because stdout is a pipe
+chainstack nodes list -o markdown           # a markdown table, for an agent to put in a reply
+```
+
+In `-o markdown`, values are escaped, so a name someone typed can't turn into an image, HTML, or a link with hidden text where the table renders.
+
+## What a list returns
+
+A list returns every row: the CLI follows the API's pages itself. In JSON and YAML, the rows come wrapped with the output's schema label and whether rows were left out:
+
+```json
+{"schema":"chainstack/v1","items":[{"id":"PR-123-456-789","name":"quickstart"}],"has_more":false}
+```
+
+- `--limit <n>` returns at most `n` rows. `has_more` is `true` only when `--limit` left rows out.
+- A list is never partial. If the CLI can't fetch every page, the command fails with exit code `2` and error code `incomplete_list`.
+- Tables and markdown show only the rows. When `--limit` left rows out, a note on stderr says so.
+- A long list shows its progress on stderr when stderr is a terminal, and erases it once the list is read.
+
+To read the rows with `jq`, use `.items[]`:
+
+```bash
+chainstack nodes list --status running | jq -r '.items[].id'
+```
+
+## What a single resource returns
+
+`get`, `create`, and `update` return the resource, with `schema` added. `delete` returns what it deleted, since the API returns nothing:
+
+```json
+{"schema":"chainstack/v1","deleted":{"kind":"Node","id":"ND-123-456-789"}}
+```
+
+## Which output fields stay stable
+
+The `schema` label, `chainstack/v1`, names the output contract. Within version 1, a field the CLI owns is never renamed or removed, and an exit code never changes meaning. A change that breaks either comes with a new major version and a new `schema` label.
+
+The CLI owns the results it builds itself:
+
+- The `schema` label, list envelopes, dry runs, and delete results.
+- `version`, and `auth login`, `auth status`, and `auth logout`, apart from the `organization` they show.
+- The `warning`, `request`, and `error` lines on stderr.
+
+Of the API's results, the CLI owns `creator` on nodes and projects, and a node's fixed fields: `id`, `name`, `status`, `project`, `protocol`, `network`, `blockchain`, `cloud`, `region`, `provider`, `type`, `role`, `archive`, `client`, `created_at`, `auth_username`, `auth_password`, and `auth_key`.
+
+Every other field comes from the [Platform API](/reference/platform-api-getting-started) and changes if the API changes it: a node's endpoints and its other `details` keys, and the fields of projects, access rules, deployment options, and the organization.
+
+## How to choose fields
+
+`--fields` keeps only the fields you name, in every format. For tables, it picks the columns:
+
+```bash
+chainstack nodes list --fields id,name,status
+chainstack nodes get ND-123-456-789 --fields https_endpoint -o json
+```
+
+A command that changes something checks `--fields` before it sends the request, so a misspelled field fails before anything changes.
+
+## Where messages and errors go
+
+stdout carries only results. Warnings, notices, and errors go to stderr.
+
+With JSON or YAML output, stderr is JSON lines: each line is one `{"warning": …}`, `{"request": …}`, or `{"error": …}` object, so a program can parse every line. A failure prints one error:
+
+```json
+{"error":{"code":"not_found","status":404,"message":"No Node matches the given query.","hint":"Run `chainstack nodes list` for the organization's node ids."}}
+```
+
+- `code` — the error code, for programs. The API's codes, such as `not_found` or `throttled`, and the CLI's, such as `invalid`, `duplicate`, `protected`, or `network_error`.
+- `status` — the HTTP status, when the API answered.
+- `message` — what went wrong.
+- `hint` — the fix: the flag to pass or the command to run.
+- `fields` — the API's reason for each rejected field.
+- `retry_after` — on a rate limit, the seconds to wait.
+- `outcome` — `unknown` when a write was sent and its result couldn't be confirmed.
+- `resource_id` — the resource the error is about, when one exists.
+
+An error never repeats what you typed, in case it's an API key in the wrong place: it names the flag, never its value. `--verbose` adds one line per HTTP request — method, path, status, and duration, never headers or bodies.
+
+## Exit codes
+
+| Code | Meaning | Examples |
+|---|---|---|
+| `0` | Success | — |
+| `1` | Fix the command or its input | A bad flag; a resource that doesn't exist; a duplicate name; a delete without `--yes` outside a terminal; a declined confirmation |
+| `2` | A transient or server problem | A server error; a rate limit; a network failure; a timeout; a list that couldn't be fetched completely; a write whose result couldn't be confirmed |
+| `4` | A missing or rejected API key | No key stored or set; a key the API rejects |
+| `130` | Interrupted by Ctrl-C | A shell shows `143` after a SIGTERM |
+
+A read that exits `2` is safe to run again. After `2` or `130`, a write's error says whether the change may have been made — see [How to run writes from scripts](#how-to-run-writes-from-scripts).
+
+## How rate limits are handled
+
+When the API rate-limits a read and asks for a wait of 30 seconds or less, the CLI waits and retries once. Otherwise, and always for writes, the command exits `2` with code `throttled` and `retry_after`, the seconds to wait before running the command again.
+
+## How to run writes from scripts
+
+Writes — `create`, `update`, and `delete` — are built to run unattended:
+
+- `--dry-run` runs the command's checks and prints the request it would send and the organization it would change, without sending anything.
+- Names, IDs, and access rule values are checked before any request. A node or project name has at most 255 characters and at least one visible character; an ID has only letters, digits, and `-`.
+- A delete, and deactivating an access rule, ask for confirmation in a terminal. Outside a terminal they need `--yes`, and fail without it.
+- Deleting a node that wasn't created with an API key, such as one created on the Chainstack console, also needs `--allow-console-created` with `--yes` or outside a terminal. Without it, the delete fails with code `protected`.
+- The CLI never retries a write on its own.
+
+### How duplicates are handled
+
+A create refuses a name already in use — a node's name in its project, a project's name, or an access rule's value on its node — with code `duplicate` and the existing resource's ID in `resource_id`. A rename refuses one too.
+
+- `--reuse-existing` returns the existing resource instead of creating one, so running the same create again — after a timeout, or in a re-run CI job — is safe. `nodes create` returns a node only if the node runs on the network you asked for; a node with that name on another network is refused as a duplicate.
+- `--allow-duplicate` creates a second one anyway.
+
+Give each task its own name. The check doesn't cover two creates of the same name at the same moment: both can pass the check.
+
+### What happens when a write's result is unknown
+
+A write can be sent and get no full answer — no answer within 2 minutes, a dropped connection, or a server error. For a node or project create, the CLI then looks for the new resource by name for up to 2 more minutes; `nodes create --allow-duplicate` doesn't look:
+
+- With `--reuse-existing`, a resource the CLI finds by that name is returned, and the command exits `0`.
+- Otherwise the command exits `2` with `"outcome": "unknown"`, a message saying what the CLI found, and a `hint` naming the command that shows whether the change was made.
+
+Check before running the write again. When the error says it isn't known whether the resource was made, wait a few minutes before checking: the API can take minutes to finish a create. Ctrl-C during a write exits `130` with the same outcome.
+
+### Example: create a node a CI job can re-run
+
+```bash
+ID=$(chainstack nodes create --name "ci-$GITHUB_RUN_ID" --project PR-123-456-789 \
+  --network ethereum-sepolia-testnet --wait --reuse-existing | jq -r .id)
+```
+
+Act on the exit code:
+
+```bash
+chainstack nodes get "$ID" > node.json
+case $? in
+  0) echo "found" ;;
+  1) echo "fix the command" ;;
+  2) echo "transient: try again" ;;
+  4) echo "set CHAINSTACK_API_KEY" ;;
+esac
+```
