@@ -1,0 +1,87 @@
+---
+title: "Chainstack CLI"
+sidebarTitle: "Overview"
+description: "The Chainstack CLI, chainstack, creates and manages Chainstack projects, nodes, and access rules from a terminal, a script, CI, or an AI agent. Set it up yourself or hand the setup to your agent."
+---
+
+The Chainstack CLI, `chainstack`, creates and manages your Chainstack projects, nodes, and node access rules from a terminal, a script, a CI job, or an AI agent. The CLI is built for people and agents alike: a table when you read it in a terminal, JSON when a program reads it, and guardrails on every change. The CLI is open source at [chainstack/cli](https://github.com/chainstack/cli).
+
+## Set up the CLI with your AI agent
+
+Copy this prompt into a coding agent that can run commands in your terminal:
+
+<Prompt description="Set up the Chainstack CLI" actions={["copy"]}>
+Set me up with the Chainstack CLI. Fetch https://docs.chainstack.com/docs/chainstack-cli.md and follow its agent instructions.
+</Prompt>
+
+The agent asks before it installs the CLI and its agent skill, then asks you to sign in with your Chainstack API key in your own terminal, so the key never passes through the chat. The steps the agent follows are in [Agent instructions](#agent-instructions).
+
+## Set up the CLI yourself
+
+1. [Install the CLI](/docs/chainstack-cli-install) — one command on macOS, Linux, or Windows.
+2. [Authenticate the CLI](/docs/chainstack-cli-authenticate) with a Chainstack API key.
+3. Follow the [CLI quickstart](/docs/chainstack-cli-quickstart) to deploy a node, call it, and delete it.
+
+## How the CLI, the MCP server, and the API differ
+
+The CLI, the [Chainstack MCP server](/docs/chainstack-mcp-server), and the [Platform API](/reference/platform-api-getting-started) all manage projects, nodes, and access rules with the same API key. They differ in who uses them and what else they do:
+
+- The CLI is a program you install, for people at a terminal, scripts, CI jobs, and AI agents that run shell commands. Its JSON output pipes into `jq` and other tools. Every change has `--dry-run`, creates and renames refuse names already in use, and deletes ask for confirmation.
+- The MCP server is a remote server for AI agents, with nothing to install, and works in any MCP host, with or without a shell. Beyond projects and nodes, it searches the Chainstack docs, checks platform status and pricing, tops up testnet addresses from the [faucet](/docs/faucets), and sends messages to the Chainstack team.
+- The Platform API is for your own code calling Chainstack over HTTP.
+
+[Use the CLI from AI agents](/docs/chainstack-cli-agents) covers when an agent should use the CLI or the MCP server.
+
+## Learn more
+
+- The [command reference](/reference/cli/chainstack) — every command and flag, the same text as `chainstack --help`.
+- [CLI output and scripting](/docs/chainstack-cli-output-and-scripting) — JSON output, `jq`, exit codes, errors, and running writes from scripts.
+- [Use the CLI from AI agents](/docs/chainstack-cli-agents) — how agents read results, and the guardrails on unattended changes.
+- [CLI security and behavior](/docs/chainstack-cli-security) — what the CLI connects to, stores, prints, and sends.
+
+## Agent instructions
+
+These instructions are for an AI agent setting up the Chainstack CLI for its user. Run the commands in the user's shell yourself, and stop to ask the user where a step says so.
+
+Use the CLI when the user asks to create, find, change, or delete Chainstack projects, nodes, or node access rules, to get a node's endpoint, or to check what their organization can deploy.
+
+### Set up
+
+Before you install anything, tell the user what you'll install and where — the CLI in step 2, the skill in step 3 — and wait for the user to agree. If the user declines, stop, and point them to [Install the CLI](/docs/chainstack-cli-install).
+
+1. **Check for the CLI.** Run `chainstack --version`. If it prints version 1.0.0 or later, go to step 3.
+2. **Install the CLI.** On macOS or Linux, run `curl -fsSL https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.sh | sh`. On Windows, in PowerShell, run `irm https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/install.ps1 | iex`. The script installs to `~/.local/bin`, or `%LOCALAPPDATA%\Programs\chainstack` on Windows. If `chainstack --version` then fails, run the CLI by its full path for the rest of the session — `~/.local/bin/chainstack`, or on Windows `& "$env:LOCALAPPDATA\Programs\chainstack\chainstack.exe"` — and tell the user to add the folder to `PATH` in their shell profile.
+3. **Install the agent skill.** Download the CLI's skill, so later sessions know its commands, output, and rules for changes. For Claude Code:
+
+   ```bash
+   mkdir -p ~/.claude/skills/chainstack-cli
+   curl -fsSL -o ~/.claude/skills/chainstack-cli/SKILL.md \
+     https://raw.githubusercontent.com/chainstack/cli/refs/heads/main/skills/chainstack-cli/SKILL.md
+   ```
+
+   For another agent, save `SKILL.md` in a `chainstack-cli` folder in the skills directory that agent reads. The skill may not load until the agent's next session.
+4. **Check for a key.** Run `chainstack auth status`. If it shows an organization, the CLI is already signed in: go to step 6.
+5. **Ask the user to sign in.** Tell the user to:
+   1. Create an API key on Chainstack at **Settings** > **API keys** — see [Create API key](/reference/platform-api-getting-started#create-api-key).
+   2. Run `chainstack auth login` in their own terminal and paste the key at its prompt, which doesn't echo the key. In CI, set `CHAINSTACK_API_KEY` from the CI system's secret store instead.
+
+   Wait until the user says they're done, then run `chainstack auth status` again.
+6. **Confirm the setup.** Run `chainstack projects list --limit 5 --json`. Tell the user the CLI version, the organization `chainstack auth status` shows, and the projects the list returned — more exist when `has_more` is `true`.
+
+### Rules
+
+- Never ask for the API key in the chat, and never put a key in a command you run, such as `--api-key`: it stays in shell history and your logs. If the user pastes a key into the chat anyway, don't use it; tell the user to delete that key on Chainstack and create a new one.
+- Never look for a key in files or shell profiles: a key found there can belong to another organization. Never set `CHAINSTACK_ALLOW_HTTP` or change `CHAINSTACK_API_URL`; if an error mentions them, stop and ask the user.
+- Pass `--json` when you read output, and `--fields` to keep it small. To show results to the user, pass `-o markdown`.
+- Don't pass `--show-credentials` unless the user asks for a node's endpoint, and tell the user the endpoint carries the node's auth token.
+- Before you create, change, or delete anything, run the command with `--dry-run`, show the user the plan, and wait for the user to confirm. On a delete or a deactivation, pass `--yes` only after that. For a create you might run again, pass `--reuse-existing`.
+- Never pass `--allow-duplicate` or `--allow-console-created` unless the user asked for exactly that, or confirmed it after the CLI refused. These flags create a second billed node, or delete a node a person made on the Chainstack console.
+- Don't invent commands or flags: run `chainstack <command> --help` when unsure.
+
+### When a command fails
+
+- Exit code `1`: fix the command using the error's `message` and `hint`. Ask the user before you add `--allow-duplicate`, `--allow-console-created`, or `--yes`.
+- Exit code `2` on a read: run it again; on `throttled`, wait `retry_after` seconds first. On a write, don't run it again when `outcome` is `unknown` or `resource_id` is set: do what the `hint` says, such as checking whether the change was made.
+- Exit code `4`: the key is missing or rejected. If the `hint` names `CHAINSTACK_API_KEY`, the exported key was rejected: ask the user to unset it, remove it from their shell profile, and restart this agent session. Otherwise, ask the user to sign in again, as in step 5.
+
+The full reference for errors and exit codes is in [CLI output and scripting](/docs/chainstack-cli-output-and-scripting).

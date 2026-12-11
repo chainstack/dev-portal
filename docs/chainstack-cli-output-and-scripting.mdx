@@ -32,7 +32,7 @@ A list returns every row: the CLI follows the API's pages itself. In JSON and YA
 ```
 
 - `--limit <n>` returns at most `n` rows. `has_more` is `true` only when `--limit` left rows out.
-- A list is never partial. If the CLI can't fetch every page, the command fails with exit code `2` and error code `incomplete_list`.
+- A list is never partial. If the CLI can't read every page, the command fails rather than return part of the list: with error code `incomplete_list` when the API's pages don't add up, or with the error of the request that failed.
 - Tables and markdown show only the rows. When `--limit` left rows out, a note on stderr says so.
 - A long list shows its progress on stderr when stderr is a terminal, and erases it once the list is read.
 
@@ -82,19 +82,20 @@ stdout carries only results. Warnings, notices, and errors go to stderr.
 With JSON or YAML output, stderr is JSON lines: each line is one `{"warning": …}`, `{"request": …}`, or `{"error": …}` object, so a program can parse every line. A failure prints one error:
 
 ```json
-{"error":{"code":"not_found","status":404,"message":"No Node matches the given query.","hint":"Run `chainstack nodes list` for the organization's node ids."}}
+{"error":{"code":"not_found","status":404,"message":"node ND-123-456-789 wasn't found in this organization","hint":"Run `chainstack nodes list` for the organization's node ids."}}
 ```
 
 - `code` — the error code, for programs. The API's codes, such as `not_found` or `throttled`, and the CLI's, such as `invalid`, `duplicate`, `protected`, or `network_error`.
 - `status` — the HTTP status, when the API answered.
 - `message` — what went wrong.
-- `hint` — the fix: the flag to pass or the command to run.
+- `hint` — the fix, if the error has one: the flag to pass or the command to run.
 - `fields` — the API's reason for each rejected field.
-- `retry_after` — on a rate limit, the seconds to wait.
+- `retry_after` — on a rate limit, the seconds to wait, when the API says.
 - `outcome` — `unknown` when a write was sent and its result couldn't be confirmed.
 - `resource_id` — the resource the error is about, when one exists.
+- `detail` — with `--verbose`, the start of the API's raw response or the network error.
 
-An error never repeats what you typed, in case it's an API key in the wrong place: it names the flag, never its value. `--verbose` adds one line per HTTP request — method, path, status, and duration, never headers or bodies.
+An error doesn't repeat a value that could be a secret, such as an API key typed in the wrong place, and the API key in use is replaced by `(redacted)` anywhere it would appear. `--verbose` adds one line per HTTP request — method, path, status, and duration, never headers or bodies — and adds `detail` to a failure's error.
 
 ## Exit codes
 
@@ -114,12 +115,12 @@ When the API rate-limits a read and asks for a wait of 30 seconds or less, the C
 
 ## How to run writes from scripts
 
-Writes — `create`, `update`, and `delete` — are built to run unattended:
+Writes — `create`, `update`, and `delete` — are built to run unattended, in non-interactive use from a script, a CI job, or an agent:
 
-- `--dry-run` runs the command's checks and prints the request it would send and the organization it would change, without sending anything.
-- Names, IDs, and access rule values are checked before any request. A node or project name has at most 255 characters and at least one visible character; an ID has only letters, digits, and `-`.
+- `--dry-run` runs the command's read-only checks and prints the request it would send and the organization it would change, without sending the change.
+- Names and IDs are checked before any request, and an access rule's value before the change is sent. A node or project name has at most 255 characters and at least one visible character; an ID has only letters, digits, and `-`.
 - A delete, and deactivating an access rule, ask for confirmation in a terminal. Outside a terminal they need `--yes`, and fail without it.
-- Deleting a node that wasn't created with an API key, such as one created on the Chainstack console, also needs `--allow-console-created` with `--yes` or outside a terminal. Without it, the delete fails with code `protected`.
+- Deleting a node that wasn't created with an API key — one created on the Chainstack console, or one with no recorded creator — also needs `--allow-console-created` with `--yes` or outside a terminal. Without it, the delete fails with code `protected`.
 - The CLI never retries a write on its own.
 
 ### How duplicates are handled
@@ -133,7 +134,7 @@ Give each task its own name. The check doesn't cover two creates of the same nam
 
 ### What happens when a write's result is unknown
 
-A write can be sent and get no full answer — no answer within 2 minutes, a dropped connection, or a server error. For a node or project create, the CLI then looks for the new resource by name for up to 2 more minutes; `nodes create --allow-duplicate` doesn't look:
+A write can be sent and get no full answer — no answer in time (2 minutes for a node or project create, 30 seconds for other writes), a dropped connection, or a server error. For a node or project create, the CLI then looks for the new resource by name for up to 2 more minutes; `nodes create --allow-duplicate` doesn't look:
 
 - With `--reuse-existing`, a resource the CLI finds by that name is returned, and the command exits `0`.
 - Otherwise the command exits `2` with `"outcome": "unknown"`, a message saying what the CLI found, and a `hint` naming the command that shows whether the change was made.
@@ -143,6 +144,7 @@ Check before running the write again. When the error says it isn't known whether
 ### Example: create a node a CI job can re-run
 
 ```bash
+set -euo pipefail
 ID=$(chainstack nodes create --name "ci-$GITHUB_RUN_ID" --project PR-123-456-789 \
   --network ethereum-sepolia-testnet --wait --reuse-existing | jq -r .id)
 ```
@@ -150,8 +152,9 @@ ID=$(chainstack nodes create --name "ci-$GITHUB_RUN_ID" --project PR-123-456-789
 Act on the exit code:
 
 ```bash
-chainstack nodes get "$ID" > node.json
-case $? in
+code=0
+chainstack nodes get "$ID" > node.json || code=$?
+case $code in
   0) echo "found" ;;
   1) echo "fix the command" ;;
   2) echo "transient: try again" ;;

@@ -3,15 +3,18 @@ title: "Use the CLI from AI agents"
 description: "When an AI agent should use the Chainstack CLI instead of the MCP server, how it should read results, and the guardrails that keep unattended node changes safe."
 ---
 
-The Chainstack CLI is built for AI agents as much as for people: its output is JSON whenever a program reads it, every failure has an exit code and an error with a fix, and destructive changes need an explicit flag outside a terminal. Use the CLI wherever an agent has a shell; use the [Chainstack MCP server](/docs/chainstack-mcp-server) when the agent runs in an MCP host without one.
+The Chainstack CLI is built for AI agents as much as for people: its output is JSON whenever a program reads it, every failure has an exit code and an error with a fix, and destructive changes need an explicit flag outside a terminal. Use the CLI wherever an agent has a shell. The [Chainstack MCP server](/docs/chainstack-mcp-server) covers the same projects and nodes and more, from any MCP host — see [When to use the CLI or the MCP server](#when-to-use-the-cli-or-the-mcp-server).
 
 ## When to use the CLI or the MCP server
 
-The CLI and the [Chainstack MCP server](/docs/chainstack-mcp-server), a Model Context Protocol (MCP) server, call the same Platform API with the same API key. They differ in where an agent can reach them:
+The CLI and the [Chainstack MCP server](/docs/chainstack-mcp-server), a Model Context Protocol (MCP) server, both manage projects, nodes, and access rules through the same Platform API, with the same API key. They differ in what else they do and how an agent reaches them:
 
-- The CLI runs anywhere a shell does — a coding agent in a repository, a CI job, a cron job, a Dockerfile — with nothing to configure in an MCP host.
-- The CLI composes with other tools. In `chainstack nodes list | jq -r '.items[].id'`, the full list never enters the agent's context; only the IDs do.
-- The MCP server needs no install, and works in hosts that have no shell, such as Claude.ai or ChatGPT.
+- The CLI runs anywhere a shell does — a coding agent in a repository, a CI job, a cron job, a Dockerfile — and the same commands work for people at a terminal.
+- The CLI composes with other tools, which keeps large results out of the agent's context. In `chainstack nodes list | jq -r '.items[].id'`, the full list never enters the context; only the IDs do. An MCP server's tool definitions, by contrast, take up context in every session where the host loads them.
+- The MCP server needs no install and works in any MCP host, with or without a shell.
+- The MCP server does more than manage projects and nodes: it searches the Chainstack docs, checks platform status and pricing, tops up testnet addresses from the [faucet](/docs/faucets), and sends messages to the Chainstack team.
+
+An agent can use both: the MCP server for docs, pricing, and testnet funds, and the CLI for node work in scripts and CI.
 
 ## How to teach an agent the CLI
 
@@ -21,18 +24,18 @@ Every command also explains itself in `--help`: what the command does and return
 
 ## How an agent should read results
 
-- To work with a result, rely on the default: outside a terminal the output is JSON, and `jq` reads it. Pass `--fields id,name,…` to keep the output small.
+- To work with a result, pass `--json`, which `jq` reads. Outside a terminal JSON is the default, but some agent hosts run commands in a terminal, where the default is a table. Pass `--fields id,name,…` to keep the output small.
 - To show a result to a person, pass `-o markdown`: a table the agent can put in a reply where markdown renders.
 
 Pass `-o markdown` per command rather than setting `CHAINSTACK_OUTPUT=markdown` for a whole session, which would also change what every pipe receives.
 
 ## What keeps unattended changes safe
 
-An API key acts for the whole organization, so an agent with a key can create and delete any node. The CLI adds guardrails on every change:
+An API key acts for the whole organization, so an agent with a key can create and delete any node. The CLI adds these guardrails on every change, and they hold in non-interactive use — outside a terminal, as an agent or a script runs it:
 
-- `--dry-run` shows the request a change would send, the organization it would change, and the checks it ran, without sending anything.
+- `--dry-run` shows the request a change would send, the organization it would change, and the read-only checks it ran, without sending the change.
 - Deleting, and deactivating access rules, fail outside a terminal unless the command has `--yes`, so an agent has to mean it.
-- Deleting a node that someone created on the Chainstack console, rather than with an API key, also needs `--allow-console-created`.
+- Deleting a node that wasn't created with an API key — one someone created on the Chainstack console, or one with no recorded creator — also needs `--allow-console-created`.
 - A create refuses a name already in use. With `--reuse-existing`, running the same create again returns the existing resource instead of making a second one.
 - Endpoint URLs and credentials are masked unless the command has `--show-credentials`, so auth tokens don't end up in an agent's transcript by accident. The API key itself is replaced by `(redacted)` anywhere it would appear in the output.
 - A change whose result can't be confirmed exits with `"outcome": "unknown"` and the command to check it with. The CLI never retries a change on its own.
@@ -46,13 +49,21 @@ A CI job, or an agent working the same way, can create a node, test against the 
 ```bash
 set -euo pipefail
 export CHAINSTACK_API_KEY="$CHAINSTACK_API_KEY_SECRET"
+NAME="ci-$GITHUB_RUN_ID" PROJECT=PR-123-456-789
 
-ID=$(chainstack nodes create --name "ci-$GITHUB_RUN_ID" --project PR-123-456-789 \
-  --network ethereum-sepolia-testnet --wait --reuse-existing | jq -r .id)
-trap 'chainstack nodes delete "$ID" --yes' EXIT
+# Delete by exact name, so a node is cleaned up even if its create failed after the API made it
+cleanup() {
+  for id in $(chainstack nodes list --project "$PROJECT" --name "$NAME" --json --fields id,name |
+    jq -r --arg n "$NAME" '.items[] | select(.name == $n) | .id'); do
+    chainstack nodes delete "$id" --yes
+  done
+}
+trap cleanup EXIT
 
-ENDPOINT=$(chainstack nodes get "$ID" --show-credentials --fields https_endpoint | jq -r .https_endpoint)
+ID=$(chainstack nodes create --name "$NAME" --project "$PROJECT" \
+  --network ethereum-sepolia-testnet --wait --reuse-existing --json --fields id | jq -r .id)
+ENDPOINT=$(chainstack nodes get "$ID" --show-credentials --fields https_endpoint --json | jq -r .https_endpoint)
 npm test -- --rpc "$ENDPOINT"
 ```
 
-Name the node after the CI run, so separate runs don't collide. With `--reuse-existing`, a re-run of the same job picks up the node an earlier attempt created instead of failing on the duplicate name.
+Name the node after the CI run, so separate runs don't collide. The cleanup is set before the create, so it runs even if the create fails, and it deletes by name, so a node the API made before a `--wait` timeout is deleted too. If a run dies before its cleanup can run, `--reuse-existing` lets a re-run of the same job pick up that node instead of failing on the duplicate name.
