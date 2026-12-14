@@ -28,7 +28,7 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
     * `stateOverrides` (optional) — account state to override for the simulation, keyed by address. Each entry can set `balance`, `nonce`, `code`, `state`, or `stateDiff`.
     * `calls` — an array of call objects executed in sequence, each with `from`, `to`, and optionally `gas`, `value`, `data`, `nonce`, `maxFeePerGas`, and `maxPriorityFeePerGas`.
   * `traceTransfers` (optional) — when `true`, every native MON transfer is returned as a `Transfer` log emitted by `0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee`. Defaults to `false`.
-  * `validation` (optional) — enables transaction checks, such as rejecting a `maxFeePerGas` below the block base fee. Defaults to `true`, and `false` is not supported on Monad.
+  * `validation` (optional) — when `true`, checks each call's nonce, balance, and base fee, for example rejecting a `maxFeePerGas` below the block base fee. Defaults to `false` on Monad v0.17.0 and later. On earlier versions, validation is always on. See [Monad-specific behavior](#monad-specific-behavior).
 * `quantity or tag` — the base block: a block number in hex, a block hash, or `latest`, `safe`, `finalized`, or `pending`.
 
 ## Response
@@ -46,7 +46,9 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 On Monad, `eth_simulateV1` behaves as follows:
 
 * `gasUsed` reports the gas limit of each call, not the gas consumed, because [Monad charges the gas limit](https://docs.monad.xyz/developer-essentials/gas-pricing) of a transaction. A call without `gas` runs with the node's default call gas limit and reports that limit as `gasUsed`. Set `gas` on each call to get a representative value.
-* Validation is always on. Omitting `validation` behaves as `true`, and `"validation": false` returns a `-32000` error stating that this mode is not supported yet. Calls without fee fields are accepted.
+* Validation depends on the node's Monad version, which `web3_clientVersion` returns, for example `Monad/0.16.7`:
+  * v0.17.0 and later — `validation` defaults to `false`, as in Geth. Without validation, calls aren't checked for nonce, balance, or base fee, and a simulated block without a `baseFeePerGas` override has a base fee of 0. Send `"validation": true` to keep the checks.
+  * Earlier versions — validation is always on. Omitting `validation` behaves as `true`, and `"validation": false` returns a `-32000` error stating that this mode is not supported yet. The node accepts calls without fee fields.
 * The [Monad reserve balance](https://docs.monad.xyz/developer-essentials/reserve-balance) rule applies inside the simulation. A value transfer that leaves the sender below the 10 MON reserve balance reverts with `execution reverted`, except for the sender's first transaction in the reserve window (an emptying transaction). Set the sender's `balance` in `stateOverrides` well above 10 MON when one account makes several value transfers.
 * `returnFullTransactions` is not supported. `transactions` always contains transaction hashes.
 * The base block must be one whose state the node holds. `earliest` returns the `-32602` error `Block requested not found`.
