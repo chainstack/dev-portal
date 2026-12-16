@@ -1,0 +1,94 @@
+---
+title: eth_getBlockAccessListByBlockHash | Ethereum
+openapi: /openapi/ethereum_node_api/blocks_info/eth_getBlockAccessListByBlockHash.json POST /mt_c524ad9781ae5dccd9ac6f5b0370e
+description: "Ethereum API method that returns the block-level access list (EIP-7928) of a block identified by its hash. A reth method that returns the same result as eth_getBlockAccessList called with a block hash."
+---
+
+Ethereum API method that returns the block-level access list of a block, defined by [EIP-7928](https://eips.ethereum.org/EIPS/eip-7928), for a block identified by its hash. It returns the same result as [eth_getBlockAccessList](/reference/ethereum-getblockaccesslist) called with the same block hash.
+
+`eth_getBlockAccessListByBlockHash` is a method of the reth client and isn't part of the standard Ethereum JSON-RPC API, which defines only `eth_getBlockAccessList`. reth also serves `eth_getBlockAccessListByBlockNumber`, which takes a block number or tag. To write code that works on any client, use `eth_getBlockAccessList`, which accepts a block hash, a block number, or a tag.
+
+<Note>
+Ethereum Sepolia and Hoodi Global Nodes serve `eth_getBlockAccessListByBlockHash` for blocks produced after the [Glamsterdam upgrade](/docs/ethereum-glamsterdam-upgrade). Ethereum Mainnet doesn't serve block access lists before Glamsterdam activates there, so the Try it request on this page returns an error until then.
+</Note>
+
+<Visibility for="humans">
+<Check>
+**Get your own node endpoint today**
+
+[Start for free](https://console.chainstack.com/) and get your app to production levels immediately. No credit card required.
+
+You can sign up with your GitHub, X, Google, or Microsoft account.
+</Check>
+</Visibility>
+
+## Parameters
+
+* `hash` — the block hash. A block number or tag returns `-32602`.
+
+## Response
+
+`result` — the block access list: an array with one object per account the block touched, ordered by address, with the fields `address`, `balanceChanges`, `nonceChanges`, `codeChanges`, `storageChanges`, and `storageReads`. See [eth_getBlockAccessList](/reference/ethereum-getblockaccesslist#response) for what each field and each change `index` means.
+
+The result is `null` for an unknown block hash. A request without a block hash returns `-32602`.
+
+## `eth_getBlockAccessListByBlockHash` code examples
+
+The examples read the access list of Ethereum Sepolia block `12267482` by its hash, `0xcd13d9aa7bdb386380537e73430a83e9dc46642a3cdbde8200f841478fd3a056`, and print the entry of the account `0x3d637318ae0d8212c5c1285a47374f4ae3e94957`.
+
+<CodeGroup>
+```javascript ethers.js
+const { ethers } = require("ethers");
+
+const provider = new ethers.JsonRpcProvider("YOUR_CHAINSTACK_ENDPOINT");
+
+const getBlockAccessList = async () => {
+  const accessList = await provider.send("eth_getBlockAccessListByBlockHash", [
+    "0xcd13d9aa7bdb386380537e73430a83e9dc46642a3cdbde8200f841478fd3a056",
+  ]);
+  console.log(`${accessList.length} accounts`);
+  console.log(
+    accessList.find((entry) => entry.address === "0x3d637318ae0d8212c5c1285a47374f4ae3e94957")
+  );
+};
+
+getBlockAccessList();
+```
+
+```python web3.py
+from web3 import Web3
+
+w3 = Web3(Web3.HTTPProvider("YOUR_CHAINSTACK_ENDPOINT"))
+
+response = w3.provider.make_request(
+    "eth_getBlockAccessListByBlockHash",
+    ["0xcd13d9aa7bdb386380537e73430a83e9dc46642a3cdbde8200f841478fd3a056"],
+)
+access_list = response["result"]
+print(f"{len(access_list)} accounts")
+print(next(e for e in access_list if e["address"] == "0x3d637318ae0d8212c5c1285a47374f4ae3e94957"))
+```
+
+```shell cURL
+curl -X POST YOUR_CHAINSTACK_ENDPOINT \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_getBlockAccessListByBlockHash","params":["0xcd13d9aa7bdb386380537e73430a83e9dc46642a3cdbde8200f841478fd3a056"]}'
+```
+</CodeGroup>
+
+The response has 268 entries, one for each account the block touched. The entry for `0x3d637318ae0d8212c5c1285a47374f4ae3e94957`, the sender of a plain ether transfer at `transactionIndex` `0x4d`:
+
+```json Response
+{
+  "address": "0x3d637318ae0d8212c5c1285a47374f4ae3e94957",
+  "balanceChanges": [{ "index": "0x4e", "value": "0x4a07e2d7a906a1c0" }],
+  "codeChanges": [],
+  "nonceChanges": [{ "index": "0x4e", "value": "0xc2b9" }],
+  "storageChanges": [],
+  "storageReads": []
+}
+```
+
+## Use case
+
+One use case for `eth_getBlockAccessListByBlockHash` is reading the state changes of a block your application already identifies by hash, such as the block in a `newHeads` subscription notification, without looking up its number first.
