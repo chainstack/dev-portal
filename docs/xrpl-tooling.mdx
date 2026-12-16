@@ -1,11 +1,11 @@
 ---
 title: "XRP Ledger tooling"
-description: "Connect to your Chainstack XRP Ledger node over the rippled JSON-RPC API on HTTPS and the WebSocket API on WSS with curl, wscat, xrpl-py, and xrpl.js, including ledger history limits, transaction submission, and ledger subscriptions."
+description: "Connect to your Chainstack XRP Ledger node over the xrpld (formerly rippled) JSON-RPC API on HTTPS and the WebSocket API on WSS with curl, wscat, xrpl-py, and xrpl.js, including ledger history and request limits, transaction submission, and ledger subscriptions."
 ---
 
 Get started with a [reliable XRP Ledger RPC endpoint](https://chainstack.com/build-better-with-xrp-ledger/) to use the tools below.
 
-Your Chainstack XRP Ledger node serves the [rippled API](https://xrpl.org/docs/references/http-websocket-apis) two ways: JSON-RPC over the HTTPS endpoint, and the WebSocket API over the WSS endpoint. The official SDKs — [xrpl.js](https://github.com/XRPLF/xrpl.js) and [xrpl-py](https://github.com/XRPLF/xrpl-py) — connect over WSS, and xrpl-py also connects over HTTPS. XRP Ledger has its own method set and does not implement the Ethereum `eth_*` interface, so EVM tooling — ethers.js, web3.py, Hardhat — does not apply here.
+Your Chainstack XRP Ledger node runs xrpld (formerly rippled) and serves its [API](https://xrpl.org/docs/references/http-websocket-apis) two ways: JSON-RPC over the HTTPS endpoint, and the WebSocket API over the WSS endpoint. The official SDKs — [xrpl.js](https://github.com/XRPLF/xrpl.js) and [xrpl-py](https://github.com/XRPLF/xrpl-py) — connect over WSS, and xrpl-py also connects over HTTPS. XRP Ledger has its own method set and does not implement the Ethereum `eth_*` interface, so EVM tooling — ethers.js, web3.py, Hardhat — does not apply here.
 
 ## JSON-RPC over HTTPS
 
@@ -24,8 +24,8 @@ The `result` object reports the client version, the ledgers this node holds, and
 <CodeGroup>
   ```json Response (excerpt)
   {
-    "build_version": "3.4.1",
-    "complete_ledgers": "107606937-108840813",
+    "build_version": "3.5.0",
+    "complete_ledgers": "107606937-109037781",
     "server_state": "full"
   }
   ```
@@ -35,7 +35,7 @@ Replace `YOUR_CHAINSTACK_ENDPOINT` with your node's HTTPS endpoint. For the cred
 
 ## WebSocket API over WSS
 
-The WSS endpoint serves the rippled WebSocket API, which frames requests differently from JSON-RPC: each message names the method in a `command` field and carries its arguments at the top level, with an optional `id` that the response echoes. A WebSocket connection also supports [subscriptions](https://xrpl.org/docs/references/http-websocket-apis/public-api-methods/subscription-methods/subscribe), which push events such as closed ledgers and validated transactions as they happen.
+The WSS endpoint serves the xrpld WebSocket API, which frames requests differently from JSON-RPC: each message names the method in a `command` field and carries its arguments at the top level, with an optional `id` that the response echoes. A WebSocket connection also supports [subscriptions](https://xrpl.org/docs/references/http-websocket-apis/public-api-methods/subscription-methods/subscribe), which push events such as closed ledgers and validated transactions as they happen.
 
 <CodeGroup>
   ```bash wscat
@@ -57,7 +57,7 @@ Replace `YOUR_CHAINSTACK_WSS_ENDPOINT` with your node's WSS endpoint, which carr
 
 ## How much ledger history your node holds
 
-XRP Ledger Global Nodes are [Extended](/docs/extended-nodes) — they keep more recent ledgers than a default `rippled` server holds, but not the full chain. The node deletes old ledgers in rotation and holds between 750,000 and 1,500,000 of the most recent ledgers. At the Mainnet close rate of about 3.8 seconds per ledger, that is about 33 to 66 days of history.
+XRP Ledger Global Nodes are [Extended](/docs/extended-nodes) — they keep more recent ledgers than a default xrpld server holds, but not the full chain. The node deletes old ledgers in rotation and holds between 750,000 and 1,500,000 of the most recent ledgers. At the Mainnet close rate of about 3.8 seconds per ledger, that is about 33 to 66 days of history.
 
 Read `complete_ledgers` from `server_info` at runtime and work within it. The lower bound jumps forward each time the node rotates out old ledgers, so treat any specific depth as a moving target rather than a guarantee.
 
@@ -77,6 +77,16 @@ Requesting anything below the window returns `lgrNotFound`:
 
 The same floor applies to transaction history and to account state alike — `account_tx` clamps its search range to the retained window rather than reaching further back. For queries older than the window, use a full-history source such as an [XRP Ledger public full-history server](https://xrpl.org/docs/concepts/networks-and-servers/ledger-history).
 
+## Request limits
+
+Since [xrpld 3.5.0](https://xrpl.org/blog/2026/xrpld-3.5.0), these limits apply to requests to your node:
+
+* A JSON-RPC batch, a JSON array of requests in one HTTP POST, holds at most 100 requests. A larger batch fails with HTTP 400, and every entry in the response carries error `-32603` `Internal error`.
+* A WebSocket message larger than 1,000,000 bytes closes the connection without an error reply.
+* `account_currencies` and `noripple_check` return results in pages. When a response includes a `marker`, pass it back unchanged in the next request to get the next page. An invalid `marker` or `limit` returns `invalidParams`.
+* `owner_info` is admin-only and returns an error. Use [`account_objects`](https://xrpl.org/docs/references/http-websocket-apis/public-api-methods/account-methods/account_objects) instead.
+* A `subscribe` request with `account_history_tx_stream` returns `noPermission`.
+
 ## Python
 
 Use the official [xrpl-py](https://github.com/XRPLF/xrpl-py) SDK. Its `JsonRpcClient` talks to your node over HTTPS:
@@ -90,7 +100,7 @@ Use the official [xrpl-py](https://github.com/XRPLF/xrpl-py) SDK. Its `JsonRpcCl
   client = JsonRpcClient("YOUR_CHAINSTACK_ENDPOINT")
 
   info = client.request(ServerInfo()).result["info"]
-  print("rippled", info["build_version"], "| ledgers on this node:", info["complete_ledgers"])
+  print("xrpld", info["build_version"], "| ledgers on this node:", info["complete_ledgers"])
 
   account = client.request(AccountInfo(
       account="rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
@@ -104,8 +114,8 @@ This prints the node's client version, its retained range, and the queried accou
 
 <CodeGroup>
   ```text Output
-  rippled 3.4.1 | ledgers on this node: 107606937-108840813
-  balance (drops): 56786637019 | sequence: 44196
+  xrpld 3.5.0 | ledgers on this node: 107606937-109037810
+  balance (drops): 56787456714 | sequence: 44196
   ```
 </CodeGroup>
 
@@ -134,9 +144,9 @@ For subscriptions, use `AsyncWebsocketClient` over the WSS endpoint. This script
 
 <CodeGroup>
   ```text Output
-  ledger 108840815 closed with 38 transactions
-  ledger 108840816 closed with 55 transactions
-  ledger 108840817 closed with 54 transactions
+  ledger 109037812 closed with 56 transactions
+  ledger 109037813 closed with 69 transactions
+  ledger 109037814 closed with 74 transactions
   ```
 </CodeGroup>
 
@@ -153,7 +163,7 @@ Use the official [xrpl.js](https://github.com/XRPLF/xrpl.js) SDK. Its `Client` c
   await client.connect();
 
   const { result } = await client.request({ command: "server_info" });
-  console.log("rippled", result.info.build_version, "| ledgers:", result.info.complete_ledgers);
+  console.log("xrpld", result.info.build_version, "| ledgers:", result.info.complete_ledgers);
 
   const { result: account } = await client.request({
     command: "account_info",
@@ -168,8 +178,8 @@ Use the official [xrpl.js](https://github.com/XRPLF/xrpl.js) SDK. Its `Client` c
 
 <CodeGroup>
   ```text Output
-  rippled 3.4.1 | ledgers: 107606937-108840818
-  balance (drops): 56786637019 | sequence: 44196
+  xrpld 3.5.0 | ledgers: 107606937-109037814
+  balance (drops): 56787456714 | sequence: 44196
   ```
 </CodeGroup>
 
@@ -206,7 +216,7 @@ On Testnet, a successful payment prints:
 
 <CodeGroup>
   ```text Output
-  tesSUCCESS in validated ledger 313829
+  tesSUCCESS in validated ledger 549470
   ```
 </CodeGroup>
 
@@ -232,9 +242,9 @@ Subscribe to the `ledger` stream and handle the `ledgerClosed` event. The node p
 
 <CodeGroup>
   ```text Output
-  ledger 108840819 closed with 68 transactions
-  ledger 108840820 closed with 79 transactions
-  ledger 108840821 closed with 46 transactions
+  ledger 109037815 closed with 96 transactions
+  ledger 109037816 closed with 60 transactions
+  ledger 109037817 closed with 85 transactions
   ```
 </CodeGroup>
 
