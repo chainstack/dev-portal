@@ -4,7 +4,7 @@ description: "SIMD-0437 lowers Solana's rent-exempt minimum in five steps. Check
 ---
 
 **TLDR:**
-* [SIMD-0437](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0437-incremental-rent-reduction.md) lowers the rent rate from 6,960 to 696 lamports per byte in five feature-gated steps. Steps 1 and 2 are active on Mainnet, so the rate is 5,080 lamports per byte and a token account needs 1,488,440 lamports instead of 2,039,280.
+* [SIMD-0437](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0437-incremental-rent-reduction.md) lowers the rent rate from 6,960 to 696 lamports per byte in five feature-gated steps. Steps 1–3 are active on Mainnet, so the rate is 2,575 lamports per byte and a token account needs 754,475 lamports instead of 2,039,280.
 * Existing accounts keep their balances. Anything above the new minimum is excess that the account's authority can withdraw, and each later step frees more.
 * Token accounts and mints, under both the Token and Token-2022 programs, release it through the `WithdrawExcessLamports` instruction. Stake accounts release it through a normal stake withdrawal. A PDA releases it only through an instruction in the program that owns it.
 * If the rate is ever reset to 6,960 under SIMD-0438, accounts you have reclaimed stay valid as long as they do not grow or change owner.
@@ -35,7 +35,7 @@ To follow along, you need a Solana node endpoint. See [Solana tooling](/docs/sol
 | 4 | `rntD7invRBswCAdKtRsh1G4psKjrPdS3BKqtnA78C7N` | 1,322 | 169,216 | 277,620 | 387,346 | 433,616 |
 | 5 | `rntTjNZ9boq8owDxjGVFHPfWNQPDaKiM5JcjxmDGg47` | 696 | 89,088 | 146,160 | 203,928 | 228,288 |
 
-All amounts are in lamports. On Mainnet, step 1 activated at slot 444,096,000 on September 3, 2026, and step 2 at slot 446,256,000 on September 11, 2026. Solana expects steps 3–5 with Agave 4.4 in November 2026. The SIMD-0438 reset is gated by `rnt8ZQpz2HYhX3DkYBDGjJS1a36mYq69oXka7JrhEdi`.
+All amounts are in lamports. On Mainnet, step 1 activated at slot 444,096,000 on September 3, 2026, step 2 at slot 446,256,000 on September 11, 2026, and step 3 at slot 479,520,000 on December 9, 2026. Steps 4 and 5 are still inactive on Mainnet. The SIMD-0438 reset is gated by `rnt8ZQpz2HYhX3DkYBDGjJS1a36mYq69oXka7JrhEdi`.
 
 ## Check the current rate
 
@@ -52,14 +52,14 @@ solana feature status \
   --url YOUR_CHAINSTACK_ENDPOINT | head -7
 ```
 
-On Mainnet, after step 2:
+On Mainnet, after step 3:
 
 ```text
 Feature                                      | Status                  | Activation Slot | Description
 4a6f7o7iTcA8hRDCrPLkSatnt5Ykxiu36wo5p1Tt12wC | active since epoch 1028 | 444096000       | SIMD-0437-1: Set lamports per byte to 6333
 61BtM7BkDEE8Yq5fskEVAQT9mYA8qCejJWoLe5apqg81 | active since epoch 1033 | 446256000       | SIMD-0437-2: Set lamports per byte to 5080
 rnt8ZQpz2HYhX3DkYBDGjJS1a36mYq69oXka7JrhEdi  | inactive                | NA              | SIMD-0438: Reset lamports per byte to legacy value of 6960
-rntCigrTppP5JdZz7K8TyN9sMzLdAcXp8SejYpVpX6D  | inactive                | NA              | SIMD-0437-3: Set lamports per byte to 2575
+rntCigrTppP5JdZz7K8TyN9sMzLdAcXp8SejYpVpX6D  | active since epoch 1110 | 479520000       | SIMD-0437-3: Set lamports per byte to 2575
 rntD7invRBswCAdKtRsh1G4psKjrPdS3BKqtnA78C7N  | inactive                | NA              | SIMD-0437-4: Set lamports per byte to 1322
 rntTjNZ9boq8owDxjGVFHPfWNQPDaKiM5JcjxmDGg47  | inactive                | NA              | SIMD-0437-5: Set lamports per byte to 696
 ```
@@ -71,11 +71,11 @@ solana rent 165 --lamports --url YOUR_CHAINSTACK_ENDPOINT
 ```
 
 ```text
-Rent-exempt minimum: 1488440 lamports
+Rent-exempt minimum: 754475 lamports
 ```
 
 <Note>
-`solana-test-validator` 4.3.0 starts at 6,960 lamports per byte, even with `--clone-feature-set`, which marks the rent features active without applying their rates. A reclaim script finds no excess on a local validator, so test it on Devnet, where steps 1 and 2 are active as on Mainnet.
+`solana-test-validator` 4.3.0 starts at 6,960 lamports per byte, even with `--clone-feature-set`, which marks the rent features active without applying their rates. A reclaim script finds no excess on a local validator, so test it on Devnet, where steps 1–3 are active as on Mainnet.
 </Note>
 
 ## What happens to existing accounts
@@ -222,16 +222,16 @@ solana stake-account YOUR_STAKE_ACCOUNT --url YOUR_CHAINSTACK_ENDPOINT
 
 ```text
 Balance: 0.00228288 SOL
-Rent Exempt Reserve: 0.00166624 SOL
+Rent Exempt Reserve: 0.0008446 SOL
 Stake account is undelegated
 Stake Authority: 8diQptTPMvxFooDa7TfWSkbjbxB5Yg4RR3EbBCa6yWou
 Withdraw Authority: 8diQptTPMvxFooDa7TfWSkbjbxB5Yg4RR3EbBCa6yWou
 ```
 
-This undelegated account holds the reserve from before SIMD-0437, so 616,640 lamports are excess at step 2. Withdraw them with the withdraw authority:
+This undelegated account holds the reserve from before SIMD-0437, so 1,438,280 lamports are excess at step 3. Withdraw them with the withdraw authority:
 
 ```bash
-solana withdraw-stake YOUR_STAKE_ACCOUNT YOUR_WALLET_ADDRESS 0.00061664 \
+solana withdraw-stake YOUR_STAKE_ACCOUNT YOUR_WALLET_ADDRESS 0.00143828 \
   --url YOUR_CHAINSTACK_ENDPOINT
 ```
 
@@ -261,7 +261,7 @@ The PDA keeps exactly the current minimum for its size. Programs that you do not
 
 ## When to reclaim
 
-Each step makes more of the same balance withdrawable, and every reclaim costs a transaction fee of 5,000 lamports for up to 20 accounts in this script. A token account created before SIMD-0437 frees 550,840 lamports at step 2 and 1,835,352 lamports in total after step 5. Running the reclaim after each activation collects the excess as it appears. Waiting until step 5 collects all of it in one pass.
+Each step makes more of the same balance withdrawable, and every reclaim costs a transaction fee of 5,000 lamports for up to 20 accounts in this script. A token account created before SIMD-0437 frees 1,284,805 lamports at step 3 and 1,835,352 lamports in total after step 5. Running the reclaim after each activation collects the excess as it appears. Waiting until step 5 collects all of it in one pass.
 
 ## Additional resources
 
