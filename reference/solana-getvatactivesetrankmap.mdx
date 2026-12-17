@@ -1,0 +1,85 @@
+---
+title: getVatActiveSetRankMap | Solana
+openapi: /openapi/solana_node_api/getVatActiveSetRankMap.json POST /mt_c524ad9781ae5dccd9ac6f5b0370e
+description: "The Solana getVatActiveSetRankMap method returns the Alpenglow rank, vote account, identity, BLS public key, and stake of each validator in the Alpenglow active set for the epoch that contains a slot. On Solana."
+---
+
+The Solana `getVatActiveSetRankMap` method returns the Alpenglow rank, vote account, identity, BLS public key, and stake of each validator in the Alpenglow active set for the epoch that contains a slot. Agave added the method in version 4.5.0.
+
+The active set can leave out vote accounts that hold stake, so it can list fewer validators than [getVoteAccounts](/reference/solana-getvoteaccounts), and its `totalStake` can be lower than the total activated stake.
+
+This method is useful for decoding which validators signed an Alpenglow certificate, mapping a validator identity to its rank and BLS key, and building stake-weighted validator analytics.
+
+<Visibility for="humans">
+<Check>
+**Get your own node endpoint today**
+
+[Start for free](https://console.chainstack.com/) and get your app to production levels immediately. No credit card required.
+
+You can sign up with your GitHub, X, Google, or Microsoft account.
+</Check>
+</Visibility>
+
+## Parameters
+
+1. `slot` (integer, required) — a slot in the epoch to return the rank map for.
+2. `config` (object, optional) — configuration object containing:
+   * `identity` (string) — a validator identity (node public key, not the vote account address) as a base-58 encoded string. Returns only that validator's entry, or an empty `validators` array if the identity isn't in the active set.
+   * `minContextSlot` (integer) — the minimum slot at which the request can be evaluated.
+
+The method always reads finalized state and has no `commitment` parameter. A `commitment` field in `config` returns error `-32602`.
+
+## Response
+
+The response includes a `result` object with `context` and `value`. `value` is `null` when the node doesn't hold the stakes for the slot's epoch. A node holds them for the next epoch and the four epochs before it. Otherwise, `value` contains:
+
+* `epoch` (integer) — the epoch the rank map applies to.
+* `totalStake` (integer) — the total stake of the full active set in lamports, also when `identity` filters the list.
+* `validators` — an array of validators ordered by rank. Each object contains:
+  * `rank` (integer) — the zero-based index of the validator in Alpenglow certificate bitmaps.
+  * `votePubkey` (string) — the vote account address.
+  * `nodePubkey` (string) — the validator identity.
+  * `blsPubkeyCompressed` (string) — the validator's compressed BLS public key, base-58 encoded.
+  * `stake` (integer) — the stake assigned to this rank, in lamports.
+
+## Example
+
+This request returns the entry of a single validator:
+
+```shell cURL
+curl -X POST YOUR_CHAINSTACK_ENDPOINT \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"getVatActiveSetRankMap","params":[482387546,{"identity":"HEL1USMZKAL2odpNBj2oCjffnFGaYwmbGmyewGv1e2TU"}]}'
+```
+
+```json Response
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "context": {
+      "apiVersion": "4.5.0",
+      "slot": 482387622
+    },
+    "value": {
+      "epoch": 1116,
+      "totalStake": 414687550891127615,
+      "validators": [
+        {
+          "blsPubkeyCompressed": "6K5us1qt2awF97xwjwBmyuYT4dh93XrH6fDQuvLg4iSkMLCGgrPnYmgeSZEwuHKN2X",
+          "nodePubkey": "HEL1USMZKAL2odpNBj2oCjffnFGaYwmbGmyewGv1e2TU",
+          "rank": 1,
+          "stake": 16376058857949493,
+          "votePubkey": "he1iusunGwqrNtafDtLdhsUQDFvo13z9sUa36PauBtk"
+        }
+      ]
+    }
+  },
+  "id": 1
+}
+```
+
+Slot 482387546 is in epoch 1116. A node keeps rank maps for five epochs only, so this slot returns `value: null` once epoch 1116 ages out. To query the current epoch, get a recent slot with [getSlot](/reference/solana-getslot) first.
+
+## Use case
+
+A common use case for `getVatActiveSetRankMap` is decoding Alpenglow certificates: a certificate records its signers as a bitmap of ranks, and the rank map turns each set bit into a vote account, an identity, and a stake. Staking dashboards can use the same data to show each validator's share of `totalStake` for the current and next epoch.
