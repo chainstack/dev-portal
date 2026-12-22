@@ -9,7 +9,7 @@ Funding rate arbitrage captures periodic payments between perpetual and spot mar
 **Prerequisites**
 
 - Python 3.9 or higher
-- `hyperliquid-python-sdk` installed (`pip install hyperliquid-python-sdk`)
+- `hyperliquid-python-sdk` and `httpx` installed (`pip install hyperliquid-python-sdk httpx`)
 - [Reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) ([sign up for free](https://console.chainstack.com/))
 </Info>
 
@@ -29,7 +29,7 @@ We'll examine a tactical approach: opening shorts minutes before funding payment
 
 ## How funding arbitrage works
 
-Perpetual contracts on Hyperliquid pay [funding every hour](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/funding). When the rate is positive (perp price > spot price), shorts receive payments from longs.
+Perpetual contracts on Hyperliquid pay [funding every hour](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/funding). When the rate is positive, shorts receive payments from longs. The rate combines the perp's premium over the oracle price with a fixed interest component of 0.00125% per hour, so it can stay positive even when the perp trades slightly below spot.
 
 **The strategy**:
 
@@ -76,7 +76,7 @@ def find_arbitrage_eligible_assets(info: Info) -> dict:
 # For example: {"BTC": ["@142"], "ETH": ["@151"], "SOL": ["@156"], "HYPE": ["@107"], ...}
 ```
 
-The [`spotMeta`](/reference/hyperliquid-info-spotmeta) endpoint returns the spot tokens and pairs, and `meta` returns the perp universe; Chainstack nodes serve both. The result maps each perp to the spot coin you trade it against, such as `@142` for BTC. A matching name doesn't prove the same underlying asset, so check the spot token's `fullName` before you trade a pair you haven't used before.
+The [`spotMeta`](/reference/hyperliquid-info-spotmeta) endpoint returns the spot tokens and pairs, and `meta` returns the perp universe; Chainstack nodes serve both. The result maps each perp to the spot coin you trade it against, such as `@142` for BTC. The prefix rule misses tokens whose names differ in other ways, such as UFART for FARTCOIN and UBONK for kBONK, which counts 1,000 BONK as one unit. A matching name doesn't prove the same underlying asset either, so check the spot token's `fullName` before you trade a pair you haven't used before.
 
 ## Calculating real profit after fees
 
@@ -103,7 +103,7 @@ def calculate_profit_potential(funding_rate: float, position_value: float, hours
         "gross_profit": gross_profit,
         "total_fees": total_fees,
         "net_profit": net_profit,
-        "break_even_hours": total_fees / (funding_rate * position_value) if funding_rate > 0 else 0
+        "break_even_hours": total_fees / (funding_rate * position_value) if funding_rate > 0 else float("inf")
     }
 ```
 

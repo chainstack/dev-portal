@@ -3,7 +3,7 @@ title: "Handling order precision and market metadata"
 description: Query Hyperliquid metadata to dynamically calculate valid order sizes, tick precision, and lot sizes across different trading assets using the SDK.
 ---
 
-Hyperliquid rejects orders with wrong precision. BTC allows up to 5 decimal places in size, PURR allows none (whole units only), and others vary from 0 to 8. If you hardcode precision, your bot breaks when trading new assets. This guide shows you how to query metadata and calculate valid order sizes dynamically.
+Hyperliquid rejects orders with wrong precision. BTC allows up to 5 decimal places in size, PURR allows none (whole units only), and others vary from 0 to 5. If you hardcode precision, your bot breaks when trading new assets. This guide shows you how to query metadata and calculate valid order sizes dynamically.
 
 <Info>
 **Prerequisites**
@@ -80,8 +80,9 @@ Hyperliquid uses multiple formats to identify assets:
 **Perpetual assets**:
 
 - `{SYMBOL}` — direct symbol (for example, `BTC`, `ETH`, `SOL`)
+- `{dex}:{SYMBOL}` — perp on a HIP-3 DEX (for example, `xyz:NVDA`). To place orders on it with the SDK, pass the DEX names when you create the clients: `perp_dexs=["", "xyz"]`
 
-You need to handle all three formats when querying metadata.
+You need to handle all of these formats when querying metadata.
 
 ### Getting spot asset metadata
 
@@ -139,9 +140,11 @@ Perps use a simpler structure via [`metaAndAssetCtxs`](/reference/hyperliquid-in
 
 ```python
 def get_perp_asset_info(info: Info, symbol: str) -> dict:
-    """Get price and size decimals for perpetual contracts"""
+    """Get price and size decimals for a perp ("BTC", or "xyz:NVDA" on a HIP-3 DEX)"""
 
-    meta_and_contexts = info.meta_and_asset_ctxs()
+    # The SDK helper covers only the main DEX, so post the request directly
+    dex = symbol.split(":")[0] if ":" in symbol else ""
+    meta_and_contexts = info.post("/info", {"type": "metaAndAssetCtxs", "dex": dex})
     meta = meta_and_contexts[0]
     asset_ctxs = meta_and_contexts[1]
 
@@ -157,6 +160,8 @@ def get_perp_asset_info(info: Info, symbol: str) -> dict:
 
     # Get metadata
     asset_meta = meta["universe"][asset_index]
+    if asset_meta.get("isDelisted"):
+        raise ValueError(f"Perp asset is delisted: {symbol}")
     size_decimals = asset_meta["szDecimals"]
 
     # Get current price
@@ -304,6 +309,9 @@ When signing orders, trailing zeros in price and size strings cause the signatur
 Putting it together for dynamic multi-asset trading:
 
 ```python
+from hyperliquid.exchange import Exchange
+
+
 def place_dynamic_order(
     exchange: Exchange,
     info: Info,
@@ -385,16 +393,16 @@ class AssetMetadataCache:
         self.info = info
         self.cache = {}
 
-    def get_asset_info(self, coin_field: str) -> dict:
+    def get_metadata(self, coin_field: str) -> dict:
+        """Return szDecimals and name. Prices change, so the cache leaves them out."""
         if coin_field not in self.cache:
             if coin_field.startswith("@") or "/" in coin_field:
-                self.cache[coin_field] = get_spot_asset_info(
-                    self.info, coin_field
-                )
+                asset_info = get_spot_asset_info(self.info, coin_field)
             else:
-                self.cache[coin_field] = get_perp_asset_info(
-                    self.info, coin_field
-                )
+                asset_info = get_perp_asset_info(self.info, coin_field)
+            self.cache[coin_field] = {
+                key: value for key, value in asset_info.items() if key != "price"
+            }
         return self.cache[coin_field]
 
     def invalidate(self, coin_field: str = None):
@@ -405,7 +413,7 @@ class AssetMetadataCache:
             self.cache.clear()
 ```
 
-Refresh cache periodically or when orders get rejected.
+Fetch the price for every order, for example with [`allMids`](/reference/hyperliquid-info-allmids) or [`l2Book`](/reference/hyperliquid-info-l2-book). Refresh the metadata periodically or when orders get rejected.
 
 ## Troubleshooting
 
@@ -419,9 +427,9 @@ Refresh cache periodically or when orders get rejected.
 
 **"User or API Wallet 0x1a2B3c4D5e6F7a8B9c0D1e2F3a4B5c6D7e8F9a0b does not exist"** — often caused by trailing zeros in price or size strings during signing. For example, `"0.2300"` fails where `"0.23"` succeeds. If you build order wire messages manually, use `Decimal.normalize()` to strip trailing zeros before signing. The SDK's `float_to_wire()` handles this automatically.
 
-**"Asset not found"** — wrong coin field format (`@index` for spot, `SYMBOL` for perps) or delisted asset.
+**`KeyError` from the SDK** — wrong coin field format (`@index` for spot, `SYMBOL` for perps, `dex:SYMBOL` for HIP-3 perps) or an asset the client didn't load.
 
-**"Insufficient balance"** — not a precision issue, but verify wallet has enough collateral before placing orders.
+**"Insufficient margin to place order."** (perps) or **"Order has insufficient spot balance to trade"** (spot) — not a precision issue, but verify the wallet has enough collateral before placing orders.
 
 ## Summary
 
