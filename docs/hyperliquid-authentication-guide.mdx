@@ -1,6 +1,6 @@
 ---
 title: "Hyperliquid: Authentication via signatures overview"
-description: Configure Hyperliquid API authentication with wallet private keys and API wallet delegation for secure programmatic trading through Chainstack endpoints.
+description: Configure Hyperliquid API authentication with wallet private keys and API wallet delegation for secure programmatic trading.
 ---
 
 ## Overview
@@ -45,7 +45,7 @@ User-signed actions use direct EIP-712 signing without phantom agent abstraction
 ### Phantom Agent
 A cryptographic construct (not a real wallet) used for L1 actions:
 1. Action serialized with msgpack
-2. Nonce and vault address appended
+2. Nonce, vault address, and optional `expiresAfter` appended
 3. Data hashed with keccak256
 4. Temporary "agent" object created with hash as connectionId
 5. This phantom agent is signed via EIP-712
@@ -104,7 +104,7 @@ User-Signed → Direct EIP-712 → ChainId = signatureChainId
   </Step>
 </Steps>
 
-## Complete list of supported actions
+## Common actions
 
 ### L1 Actions (Chain ID: 1337)
 These actions use phantom agent construction with msgpack serialization.
@@ -119,8 +119,8 @@ These actions use phantom agent construction with msgpack serialization.
 | `scheduleCancel` | Schedule order cancellation | Trading |
 | `updateLeverage` | Adjust leverage for positions | Position Management |
 | `updateIsolatedMargin` | Manage isolated margin | Position Management |
-| `vaultTransfer` | Transfer between vault accounts | Internal Transfers |
-| `subAccountTransfer` | Transfer between sub-accounts | Internal Transfers |
+| `vaultTransfer` | Deposit to or withdraw from a vault | Internal Transfers |
+| `subAccountTransfer` | Transfer USDC between the master account and a sub-account | Internal Transfers |
 | `noop` | Marks the nonce as used and does nothing else | Utility |
 
 <Note>
@@ -135,7 +135,8 @@ These actions use direct EIP-712 signing with JSON structure. The domain `chainI
 | `approveAgent` | Authorize an agent wallet to trade on your behalf | Agent Management |
 | `usdSend` | Transfer USDC between accounts | Fund Transfers |
 | `spotSend` | Transfer spot tokens | Fund Transfers |
-| `usdClassTransfer` | Transfer between USD classes | Fund Transfers |
+| `sendAsset` | Transfer tokens between perp DEXs, spot, users, and sub-accounts | Fund Transfers |
+| `usdClassTransfer` | Transfer USDC between the spot and perp balances | Fund Transfers |
 | `withdraw3` | Withdraw USDC to Arbitrum through the legacy bridge, which Hyperliquid has deprecated in favor of native USDC through CCTP | Withdrawals |
 | `approveBuilderFee` | Approve builder fee structures | Advanced |
 | `tokenDelegate` | Delegate or undelegate staked HYPE to a validator | Advanced |
@@ -148,7 +149,7 @@ For implementation details and code examples, see the [User-signed actions guide
 
 ### Wrong chain ID
 
-**Error**: Signature verification failed  
+**Error**: `User or API Wallet 0x… does not exist` or `Must deposit before performing actions. User: 0x…`, with an address that isn't your signer's  
 **Cause**: The EIP-712 domain uses the wrong chain ID  
 **Solution**: 
 - L1 actions: Use Chain ID **1337** (NOT 42161)
@@ -156,13 +157,13 @@ For implementation details and code examples, see the [User-signed actions guide
 
 ### Invalid nonce
 
-**Error**: Invalid or expired nonce  
-**Cause**: Nonce is too old, in the future, or not in milliseconds  
+**Error**: The action is rejected although the signature is correct  
+**Cause**: The nonce is already used, isn't in milliseconds, is more than 2 days before or 1 day after the block timestamp, or is smaller than all of the signer's 100 highest nonces  
 **Solution**: Use current timestamp in milliseconds: `get_timestamp_ms()` or `Date.now()`
 
 ### Signature type mismatch
 
-**Error**: Unauthorized or invalid signature  
+**Error**: The same errors as for a wrong chain ID  
 **Cause**: Mixing up signing mechanisms or serialization  
 **Solution**: 
 - L1 actions: Use phantom agent with msgpack serialization
@@ -171,10 +172,11 @@ For implementation details and code examples, see the [User-signed actions guide
 ### Agent issues
 
 **Error**: `User or API Wallet 0x... does not exist`, or a previously approved agent stops working  
-**Cause**: The agent was never approved, or a later `approveAgent` with the same name replaced it  
+**Cause**: The agent was never approved, it expired, the account no longer has funds, or a later `approveAgent` with the same name replaced it  
 **Solution**: 
 - Approve agent first with `exchange.approve_agent()` 
 - Use a distinct agent name for each bot or integration; approving an existing name replaces that agent
+- Generate a new key for each new agent instead of approving an old agent address again
 
 ### Invalid action format
 
@@ -204,7 +206,7 @@ For implementation details and code examples, see the [User-signed actions guide
 ## Official SDKs
 
 <Note>
-The official SDKs handle all signing complexity internally, including phantom agent construction and EIP-712 formatting.
+The Python SDK handles all signing complexity internally, including phantom agent construction and EIP-712 formatting.
 </Note>
 
 ### Python SDK
@@ -212,15 +214,13 @@ The official SDKs handle all signing complexity internally, including phantom ag
 - **Version**: 0.24.1, used in the examples in these guides
 - **Features**: 
   - Automatic phantom agent construction for L1 actions
-  - Built-in wrapper functions for all user-signed actions
+  - Built-in wrapper functions for most user-signed actions
   - Support for both mainnet and testnet
 
 ### Rust SDK
 - **Repository**: [hyperliquid-rust-sdk](https://github.com/hyperliquid-dex/hyperliquid-rust-sdk)
-- **Features**:
-  - Full L1 action support
-  - User-signed action support
-  - High-performance implementation
+- **Version**: 0.6.0, released in May 2025. It doesn't cover newer actions
+- **Alternative**: the official Hyperliquid docs also link the community [hypersdk](https://github.com/infinitefield/hypersdk)
 
 ### Installation
 

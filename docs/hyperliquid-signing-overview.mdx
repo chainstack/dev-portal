@@ -12,6 +12,8 @@ Hyperliquid uses two distinct signing mechanisms for different purposes:
 | **L1 Actions** | 1337 | "Exchange" | Trading operations |
 | **User-Signed** | The action's `signatureChainId` (any chain) | "HyperliquidSignTransaction" | Admin & transfers |
 
+Hyperliquid is also testing a third scheme on Testnet only: a `/core` endpoint that accepts actions signed with post-quantum SLH-DSA keys. These guides don't cover it.
+
 ## Architecture overview
 
 ```
@@ -74,6 +76,7 @@ Each action has its own signing wrapper:
 - `spotSend` → `sign_spot_transfer_action()`
 - `withdraw3` → `sign_withdraw_from_bridge_action()`
 - `approveBuilderFee` → `sign_approve_builder_fee()`
+- `sendAsset` → `sign_send_asset_action()`
 - `usdClassTransfer` → `sign_usd_class_transfer_action()`
 - `tokenDelegate` → `sign_token_delegate_action()`
 
@@ -96,7 +99,7 @@ result, agent_key = exchange.approve_agent("bot_v1")
 ### Phantom Agent
 A cryptographic construct (not a real wallet) for L1 actions:
 1. Action serialized with msgpack
-2. Nonce and vault address appended
+2. Nonce, vault address, and optional `expiresAfter` appended
 3. Data hashed with keccak256
 4. Temporary "agent" object created with hash as connectionId
 5. This phantom agent is signed via EIP-712
@@ -147,8 +150,9 @@ User-signed actions accept any `signatureChainId`, including Arbitrum's 42161 (`
 graph TD
     A[What operation?] --> B{Trading?}
     B -->|Yes| C[L1 Action]
-    B -->|No| D{Admin/Transfer?}
-    D -->|Yes| E[User-Signed]
+    B -->|No| D{Vault or sub-account transfer?}
+    D -->|Yes| C
+    D -->|No: other transfers, approvals, staking| E[User-Signed]
     C --> F[Chain ID: 1337]
     E --> G[Chain ID: signatureChainId]
     F --> H[Use sign_l1_action]

@@ -67,7 +67,7 @@ agent_address = "0xabcdef1234567890abcdef1234567890abcdef12"
 ```
 
 <Warning>
-Always lowercase addresses before signing. The SDK does this automatically, but manual implementations must handle it explicitly.
+Lowercase every address before you sign and send. The nktkas SDK does this for you. The Python SDK passes most addresses through unchanged, so lowercase `destination`, `vaultAddress`, and `subAccountUser` yourself.
 </Warning>
 
 </Accordion>
@@ -107,6 +107,9 @@ Even with a valid signature, the error appears if the master account has zero ba
 # Verify account has collateral
 state = info.user_state("0x_YOUR_ADDRESS")
 print(f"Margin summary: {state.get('marginSummary', {})}")
+
+# Unified and portfolio margin accounts hold their balances here
+print(info.spot_user_state("0x_YOUR_ADDRESS")["balances"])
 ```
 
 Deposit USDC before attempting trades.
@@ -116,6 +119,9 @@ Deposit USDC before attempting trades.
 ### Debugging checklist
 
 <Steps>
+  <Step title="Compare the address in the error with your signer">
+    If they match, the signature is correct: check the agent's approval and expiry, and the account's funds. If they differ, check key order, chain ID, and address case
+  </Step>
   <Step title="Log the exact action object">
     Print the action just before signing to verify structure and key order
   </Step>
@@ -126,7 +132,7 @@ Deposit USDC before attempting trades.
     Query `extraAgents` (named agents) or `webData3` (unnamed agent) to confirm the agent is approved
   </Step>
   <Step title="Verify account balance">
-    Confirm the master account has collateral deposited
+    Confirm the master account has collateral deposited, in its perp or spot balance
   </Step>
   <Step title="Compare with SDK output">
     Run the equivalent SDK method and compare the generated signature
@@ -138,13 +144,7 @@ Deposit USDC before attempting trades.
 When integrating with viem or wagmi, you may encounter:
 
 ```
-ChainMismatchError: Provided chainId '1337' must match the active chainId '42161'
-```
-
-Or from MetaMask:
-
-```
-Provided chainId "1337" must match the active chainId "10"
+Provided chainId "1337" must match the active chainId "42161"
 ```
 
 ### Why this happens
@@ -172,33 +172,6 @@ Hyperliquid L1 actions require signing with **chainId 1337**, but your wallet is
   // The user's browser wallet signs only approveAgent, a user-signed action.
   // nktkas sets its signatureChainId to the wallet's active chain, so no mismatch
   ```
-
-  </Tab>
-  <Tab title="Custom chain definition">
-
-  Define a custom chain for Hyperliquid signing:
-
-  ```typescript
-  import { createWalletClient, custom } from "viem";
-
-  const hyperliquidL1 = {
-    id: 1337,
-    name: "Hyperliquid L1",
-    nativeCurrency: { name: "USD", symbol: "USD", decimals: 18 },
-    rpcUrls: {
-      default: { http: ["https://api.hyperliquid.xyz"] }
-    }
-  } as const;
-
-  const walletClient = createWalletClient({
-    chain: hyperliquidL1,
-    transport: custom(window.ethereum)
-  });
-  ```
-
-  <Warning>
-  This approach shows users unreadable hex data when signing. Not recommended for production frontends where user trust matters.
-  </Warning>
 
   </Tab>
   <Tab title="Sign with local account">
@@ -246,7 +219,7 @@ Hyperliquid has two community TypeScript SDKs:
 
 | SDK | Maintainer | Features |
 |-----|------------|----------|
-| [@nktkas/hyperliquid](https://github.com/nktkas/hyperliquid) | nktkas | Full API coverage, viem/ethers wallet support |
+| [@nktkas/hyperliquid](https://github.com/nktkas/hyperliquid) | nktkas | Broad API coverage, viem/ethers wallet support |
 | [nomeida/hyperliquid](https://github.com/nomeida/hyperliquid) | nomeida | Simpler API, good for quick integrations |
 
 ### @nktkas/hyperliquid examples
@@ -315,7 +288,8 @@ const nonce = Date.now();
 // For hardware wallets, MPC, or other custom signers.
 // signL1Action returns the signature as { r, s, v }
 const signature = await signL1Action({
-  wallet: myCustomWallet,  // Must implement signTypedData
+  // Needs address and signTypedData({ domain, types, primaryType, message })
+  wallet: myCustomWallet,
   action,
   nonce,
   isTestnet: true
@@ -363,12 +337,12 @@ result = exchange._post_action(action, signature, nonce)
 
 | Error message | Likely cause | Solution |
 |---------------|--------------|----------|
-| "User or API Wallet does not exist" | Signature recovery failed | Check key ordering, address case, agent approval |
+| "User or API Wallet 0x… does not exist" | The recovered address isn't a known user or approved agent | If the address is your signer's, check the agent's approval and expiry, and the account's funds. Otherwise, check key order, address case, and chain ID |
 | "Must deposit before performing actions" | Signature recovers a different address: wrong signing scheme or domain chainId | L1 actions: chainId 1337; user-signed: chainId equal to the action's `signatureChainId` |
 | "Provided chainId must match" | Browser wallet chain mismatch | Use agent wallet for L1 actions |
-| "Invalid or expired nonce" | Nonce not in milliseconds | Use `get_timestamp_ms()` or `Date.now()` |
+| The nonce is rejected | The nonce is already used, isn't in milliseconds, is more than 2 days before or 1 day after the block timestamp, or is smaller than all of the signer's 100 highest nonces | Use `get_timestamp_ms()` or `Date.now()`, and a separate agent for each process |
 | "Failed to deserialize" | Missing required fields | Ensure all required fields present (e.g., `grouping` for orders) |
-| A previously working agent fails with "User or API Wallet does not exist" | A later `approveAgent` with the same name replaced it | Use a distinct name per agent, and approve the agent again |
+| A previously working agent fails with "User or API Wallet does not exist" | The agent expired, the account no longer has funds, or a later `approveAgent` with the same name replaced it | Use a distinct name per agent, and approve a new agent with a newly generated key. Don't reuse the old agent address: once its nonces are pruned, old signed actions can be replayed |
 
 ## Summary
 

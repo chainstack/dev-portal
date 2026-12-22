@@ -49,7 +49,8 @@ Each action has its own signing wrapper function, but all use `sign_user_signed_
 | `spotSend` | `sign_spot_transfer_action()` | Transfer spot tokens |
 | `withdraw3` | `sign_withdraw_from_bridge_action()` | Withdraw USDC to Arbitrum through the legacy bridge |
 | `approveBuilderFee` | `sign_approve_builder_fee()` | Approve builder fees |
-| `usdClassTransfer` | `sign_usd_class_transfer_action()` | Transfer between classes |
+| `sendAsset` | `sign_send_asset_action()` | Transfer tokens between perp DEXs, spot, users, and sub-accounts |
+| `usdClassTransfer` | `sign_usd_class_transfer_action()` | Transfer USDC between the spot and perp balances |
 | `tokenDelegate` | `sign_token_delegate_action()` | Delegate tokens |
 
 ## Complete agent approval example
@@ -171,6 +172,12 @@ result = exchange.usd_transfer(
 print(f"Transfer result: {result}")
 ```
 
+The first transfer to an address that has never been used on HyperCore costs an extra activation fee of 1 quote token, such as 1 USDC.
+
+<Note>
+User-signed actions don't support `expiresAfter`. If you set it on the client for trading, call `exchange.set_expires_after(None)` before you send a user-signed action.
+</Note>
+
 ## Withdrawal example
 
 `withdraw_from_bridge` signs a `withdraw3` action, which withdraws USDC from HyperCore to Arbitrum through the legacy Arbitrum bridge. Hyperliquid has deprecated the legacy bridge in favor of native USDC through Circle's Cross-Chain Transfer Protocol (CCTP), which supports more chains; see the [Hyperliquid USDC documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/usdc).
@@ -184,6 +191,8 @@ result = exchange.withdraw_from_bridge(
 
 print(f"Withdrawal initiated: {result}")
 ```
+
+The withdrawal fee is \$1, and the funds arrive in about 5 minutes.
 
 ## Technical implementation
 
@@ -388,6 +397,8 @@ for strategy in strategies:
         print(f"✓ {strategy['name']} agent approved")
 ```
 
+An account can have 1 unnamed agent and up to 3 named agents, plus 2 named agents for each sub-account. To set an expiry, end the name with `valid_until` and a timestamp in milliseconds, up to 180 days ahead: `market_maker valid_until 1798761600000`.
+
 ## Error handling
 
 ### Common errors
@@ -397,7 +408,7 @@ A wrong signature doesn't produce a specific error. Hyperliquid recovers a diffe
 | Symptom | Cause | Solution |
 |-------|-------|----------|
 | `User or API Wallet 0x... does not exist` with a changing address | The domain `chainId` differs from the action's `signatureChainId`, or the signed fields differ from the action you send | Sign with `chainId` equal to `signatureChainId` and send exactly the action you signed |
-| A previously approved agent stops working | An `approveAgent` with the same name, or a second unnamed agent, replaced it | Give each agent a distinct name |
+| A previously approved agent stops working | It expired, the account no longer has funds, or an `approveAgent` with the same name, or a second unnamed agent, replaced it | Give each agent a distinct name, and approve a new agent with a newly generated key |
 | Transfer fails for lack of balance | Not enough balance | Check the account balance |
 
 ### Example error handling
