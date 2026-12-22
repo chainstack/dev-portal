@@ -1,7 +1,7 @@
 ---
 title: Modify order | Hyperliquid exchange
 openapi: /openapi/hyperliquid_node_api/hypercore_exchange/exchange_modify_order.json post /exchange
-description: "Modifies an existing order on the Hyperliquid exchange. You can change the price, size, and other parameters without canceling and replacing the order."
+description: "Modifies an existing order on the Hyperliquid exchange. Hyperliquid cancels the original order and places a new one with the new price, size, and other parameters."
 ---
 
 <Info>
@@ -12,7 +12,7 @@ You can only use this endpoint on the official Hyperliquid public API. It is not
 This endpoint requires signature authentication. See our comprehensive [Authentication via Signatures guide](/docs/hyperliquid-authentication-guide) for implementation details.
 </Note>
 
-Modifies an existing order on the Hyperliquid exchange. You can change the price, size, and other parameters without canceling and replacing the order.
+Modifies an existing order on the Hyperliquid exchange. Hyperliquid cancels the original order and places a new one with the new price, size, and other parameters.
 
 <Visibility for="humans">
 <Check>
@@ -41,6 +41,7 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
       * For limit orders: `{"limit": {"tif": "Alo" | "Ioc" | "Gtc"}}`
       * For trigger orders: `{"trigger": {"isMarket": boolean, "triggerPx": string, "tpsl": "tp" | "sl"}}`
     * `c` (string, optional) — New client order ID (128-bit hex string)
+  * `a` (boolean, optional) — Always place: places the new order even if the cancel fails. Omit the field instead of sending `false`
 
 * `nonce` (number, required) — Current timestamp in milliseconds (must be recent)
 * `signature` (object, required) — EIP-712 signature of the action
@@ -56,8 +57,7 @@ Returns an object with modification status:
 
 * `status` — `"ok"` if request processed
 * `response` — Contains modification details:
-  * `type` — `"modify"`
-  * `data` — Modification result information
+  * `type` — `"default"`. The response has no `oid`; read the new one from [openOrders](/reference/hyperliquid-info-openorders)
 
 ## Example request
 
@@ -136,22 +136,13 @@ console.log(modifyResult);
 
 ## Modification behavior
 
-* **Priority preservation** — Modifying only the size preserves queue priority
-* **Price changes** — Changing the price moves the order to the back of the queue
-* **Partial fills** — Can modify partially filled orders (remaining size only)
-* **Order types** — Can change between different order types
+* **New order ID** — The new order gets a new `oid`. Use it, or a `cloid`, for later requests
+* **Queue position** — Don't rely on keeping your place in the queue, even when you change only the size
+* **Order types** — Without `a: true`, the new order can't be a trigger order. It must be an `Alo` order, or a `Gtc` order that doesn't execute immediately, which becomes `Alo`
+* **Failed cancel** — Without `a: true`, no new order is placed if the original order can't be canceled, for example because it was filled
 
 ## Use cases
 
 * **Price adjustment** — Update limit price based on market movements
 * **Size scaling** — Increase or decrease order size
-* **Strategy updates** — Adjust orders without losing position in queue
 * **Risk management** — Convert orders to reduce-only
-
-<Note>
-Modifying an order is more efficient than cancel-and-replace, especially when only changing the size, as it can preserve your position in the order queue.
-</Note>
-
-<Warning>
-Some modifications may cause loss of queue priority. Price changes always move the order to the back of the queue at the new price level.
-</Warning>

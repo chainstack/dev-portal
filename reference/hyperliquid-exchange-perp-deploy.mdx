@@ -1,7 +1,7 @@
 ---
 title: "perpDeploy | Hyperliquid exchange"
 openapi: /openapi/hyperliquid_node_api/hypercore_exchange/exchange_perp_deploy.json post /exchange
-description: "Deploys a new perpetual contract on a Hyperliquid perp DEX. Chainstack supports perpDeploy on Hyperliquid exchange JSON-RPC nodes."
+description: "Deploys a new perpetual contract on a Hyperliquid perp DEX. Served by the public Hyperliquid API."
 ---
 
 <Info>
@@ -30,13 +30,25 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 
 * `action` (object, required) — The action object containing:
   * `type` (string) — Must be `"perpDeploy"`
-  * `config` (object) — Perpetual deployment configuration
+  * One operation, as a field named after it. For example, `registerAsset` or `setOracle`. See [Operations](#operations)
 * `nonce` (number, required) — Current timestamp in milliseconds (must be recent)
 * `signature` (object, required) — EIP-712 signature of the action
 
 ### Optional parameters
 
 * `vaultAddress` (string, optional) — Address when trading on behalf of a vault or subaccount
+
+## Operations
+
+Each `perpDeploy` action carries exactly one of these operations:
+
+* Listing — `registerAsset2`, `registerAsset`, `haltTrading`, `disableDex`
+* Prices and funding — `setOracle`, `setFundingMultipliers`, `setFundingInterestRates`, `setFundingClamps`, `setFundingPremiumFormulas`, `setExternalPerpPxBounds`
+* Margin and limits — `insertMarginTable`, `setMarginTableIds`, `setMarginModes`, `setOpenInterestCaps`
+* Fees — `setFeeRecipient`, `setDeployerFees`, `setFeeTrialsDisabled`
+* DEX settings — `setSubDeployers`, `setPerpAnnotation`
+
+Asset names include the DEX name, as in `test:TEST0`. `maxGas` is the most you pay in the deployment auction, in wei of HYPE (1 HYPE = 10^8 wei). Read the current price from [perpDeployAuctionStatus](/reference/hyperliquid-info-perpdeployauctionstatus) first. For the fields of each operation, see [HIP-3 deployer actions](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/hip-3-deployer-actions) in the Hyperliquid docs.
 
 ## Returns
 
@@ -53,7 +65,21 @@ Returns an object with the action status:
 curl -X POST https://api.hyperliquid.xyz/exchange \
   -H "Content-Type: application/json" \
   -d '{
-    "action": {"type": "perpDeploy"},
+    "action": {
+      "type": "perpDeploy",
+      "registerAsset": {
+        "maxGas": 1000000000000,
+        "assetRequest": {
+          "coin": "test:TEST0",
+          "szDecimals": 2,
+          "oraclePx": "10.0",
+          "marginTableId": 10,
+          "onlyIsolated": false
+        },
+        "dex": "test",
+        "schema": null
+      }
+    },
     "nonce": 1234567890123,
     "signature": {...}
   }'
@@ -71,8 +97,8 @@ exchange = Exchange(wallet, constants.MAINNET_API_URL)
 # perpDeploy / registerAsset: register a new perp asset on a builder-deployed perp DEX.
 result = exchange.perp_deploy_register_asset(
     dex="test",
-    max_gas=1000000,
-    coin="USDC",
+    max_gas=1000000000000,
+    coin="test:TEST0",
     sz_decimals=8,
     oracle_px="1",
     margin_table_id=1,
@@ -94,9 +120,9 @@ const client = new hl.ExchangeClient({ transport, wallet });
 // perpDeploy / registerAsset: register a new perp asset on a builder-deployed perp DEX.
 const result = await client.perpDeploy({
   registerAsset: {
-    maxGas: 1000000,
+    maxGas: 1000000000000,
     assetRequest: {
-      coin: "USDC",
+      coin: "test:TEST0",
       szDecimals: 8,
       oraclePx: "1",
       marginTableId: 1,
