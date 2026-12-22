@@ -13,10 +13,15 @@ Chainstack Zcash nodes run [Zebra](https://github.com/ZcashFoundation/zebra), th
 | Currency | ZEC | TAZ |
 | Smallest unit | zatoshi, 1 ZEC = 100,000,000 zatoshis | zatoshi |
 | Transparent address prefixes | `t1`, `t3` | `tm`, `t2` |
+| Block time | 25 seconds | 25 seconds |
+| Network Upgrade 8 (NU8) activation | Block 3,685,000 | Block 4,726,000 |
 | Block explorer | [mainnet.zcashexplorer.app](https://mainnet.zcashexplorer.app) | [testnet.zecblock.com](https://testnet.zecblock.com) |
 | Faucet | — | [faucet.testnet.valargroup.dev](https://faucet.testnet.valargroup.dev) |
 
-Zcash Testnet activated Network Upgrade 7 (NU7) at block 4,465,026. Software without NU7 support stayed on a chain that split from Testnet at that block, so before you compare results with an explorer or another node, check that it returns the same block hash at height 4,465,026 as your Chainstack endpoint.
+Software without NU8 support stays on a chain that split from the network at the upgrade. Before you compare results with an explorer or another node, call `getblockhash` on it and check that it returns the same hash as your Chainstack endpoint:
+
+* Mainnet, block 3,685,000 — `0000000000b7cbadd508a206f88840f5236549458080ddb3f5c2bfc07c1c210d`
+* Testnet, block 4,727,361 — `000007071846b5cbd27de23f0cffe446fcbe360731accd8361f7a3c0651e6dfa`. The first NU8 release candidate of Zebra split from Testnet at this block, so a match here rules out both splits.
 
 ## JSON-RPC API
 
@@ -56,7 +61,9 @@ curl YOUR_CHAINSTACK_ENDPOINT \
 ```
 </CodeGroup>
 
-The address index covers transparent addresses only. Shielded balances and shielded transaction history are visible only to the holder of the viewing key, through a wallet that scans the chain.
+A request can list up to 10,000 addresses. A longer list returns error `-8` with the message `too many addresses: the limit is 10000`.
+
+The address index doesn't cover shielded addresses. Shielded balances and shielded transaction history are visible only to the holder of the viewing key, through a wallet that scans the chain.
 
 ## Shielded pool state
 
@@ -66,6 +73,8 @@ Zebra serves the state of the Sapling, Orchard, and Ironwood note commitment tre
 * `z_getsubtreesbyindex` — the roots of complete note commitment subtrees for `sapling`, `orchard`, or `ironwood`, from a start index.
 * `z_validateaddress` — validates a transparent, Sapling, or unified address and returns its type.
 * `z_listunifiedreceivers` — returns the receivers that a unified address contains.
+
+Since NU8, the Sapling pool accepts no new value ([ZIP 219](https://zips.z.cash/zip-0219)). Funds already in the pool can still be spent.
 
 <CodeGroup>
 ```bash z_getsubtreesbyindex
@@ -190,7 +199,7 @@ Chainstack Zcash nodes serve these Zebra JSON-RPC methods on Mainnet and Testnet
 | Mempool | `getrawmempool`, `getmempoolinfo` |
 | Mining information | `getmininginfo`, `getnetworksolps`, `getnetworkhashps`, `getblocksubsidy` |
 | Node and network | `getinfo`, `getnetworkinfo`, `getpeerinfo`, `ping`, `getdeprecationinfo` |
-| Utilities | `validateaddress`, `getstandardfee` |
+| Utilities | `validateaddress`, `z_converttex`, `getstandardfee`, `rpc.discover` |
 
 The mining methods `getblocktemplate` and `submitblock` and the node control methods `stop`, `addnode`, `generate`, `invalidateblock`, and `reconsiderblock` are not available. A call returns HTTP status `403` with error code `-32601`.
 
@@ -198,7 +207,36 @@ The mining methods `getblocktemplate` and `submitblock` and the node control met
 
 ### JSON-RPC over HTTPS only
 
-Zebra serves JSON-RPC over HTTP, so Chainstack Zcash endpoints have no WebSocket endpoint and no subscriptions. To follow new blocks, poll `getbestblockhash` or `getblockcount`. Mainnet produces a block about every 75 seconds. Testnet produces a block about every 25 seconds, the NU7 block time.
+Zebra serves JSON-RPC over HTTP, so Chainstack Zcash endpoints have no WebSocket endpoint and no subscriptions. To follow new blocks, poll `getbestblockhash` or `getblockcount`. Both networks produce a block about every 25 seconds.
+
+### Coinbase transactions come in two formats
+
+NU8 adds version 7 transactions ([ZIP 248](https://zips.z.cash/zip-0248)). Versions 5 and 6 stay valid, and blocks contain all three. A version 7 coinbase transaction has an empty `vin` and a `coinbase` object with fields such as `blockHeight` and `blockSubsidy`, so code that reads `vin[0].coinbase` fails on it. Earlier versions keep the coinbase data in `vin[0].coinbase`. Check for both:
+
+<CodeGroup>
+```python Python
+def is_coinbase(tx):
+    return "coinbase" in tx or any("coinbase" in txin for txin in tx["vin"])
+```
+
+```javascript JavaScript
+const isCoinbase = (tx) =>
+  "coinbase" in tx || tx.vin.some((input) => "coinbase" in input);
+```
+</CodeGroup>
+
+In verbose responses, version 7 transactions also have:
+
+* `valuePoolDeltas` — the value that the transaction moves into or out of each value pool.
+* `pqvin` and `pqvout` — the post-quantum transparent inputs and outputs. Zebra omits a field when it's empty.
+
+### Transactions must target the current upgrade
+
+Build transactions with the consensus branch ID that `getblockchaininfo` returns in `consensus.nextblock`. The NU8 branch ID is `42e13092`, and it applies to transaction versions 5, 6, and 7. `sendrawtransaction` rejects extra bytes after the transaction with error `-22`.
+
+### `getblock` can include spent outputs and fees
+
+`getblock` with verbosity `3` adds the spent output as `prevout` to each transparent input, and a `fee` in ZEC to each non-coinbase transaction. You don't need a separate `getrawtransaction` call for each input.
 
 ### Amounts come in two units
 
