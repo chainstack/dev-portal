@@ -306,6 +306,12 @@ DEPOSIT_ABI = [
     }
 ]
 
+def fee_params(w3):
+    """Set the fee cap from the current base fee, which often rises above 0.1 gwei"""
+    tip = w3.to_wei(0.05, 'gwei')
+    base_fee = w3.eth.get_block('latest')['baseFeePerGas']
+    return {'maxFeePerGas': base_fee * 2 + tip, 'maxPriorityFeePerGas': tip}
+
 def bridge_to_core(amount: float, to_spot: bool = True):
     """
     Bridge USDC from HyperEVM to HyperCore.
@@ -357,8 +363,7 @@ def bridge_to_core(amount: float, to_spot: bool = True):
             'from': wallet_address,
             'nonce': nonce,
             'gas': 100000,
-            'maxFeePerGas': w3.to_wei(0.1, 'gwei'),
-            'maxPriorityFeePerGas': w3.to_wei(0.05, 'gwei'),
+            **fee_params(w3),
         })
         signed = w3.eth.account.sign_transaction(approve_tx, config['private_key'])
         tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
@@ -377,8 +382,7 @@ def bridge_to_core(amount: float, to_spot: bool = True):
         'from': wallet_address,
         'nonce': nonce,
         'gas': 200000,
-        'maxFeePerGas': w3.to_wei(0.1, 'gwei'),
-        'maxPriorityFeePerGas': w3.to_wei(0.05, 'gwei'),
+        **fee_params(w3),
     })
 
     signed = w3.eth.account.sign_transaction(deposit_tx, config['private_key'])
@@ -411,10 +415,16 @@ The CoreDepositWallet source code is available at [circlefin/hyperevm-circle-con
 3. The CoreDepositWallet transfers USDC from your wallet and credits your HyperCore account
 
 <Warning>
-For new HyperCore accounts, a small account creation fee may be deducted from your first deposit.
+The first deposit to a new HyperCore account pays a 1 USDC activation fee, so deposit more than 1 USDC.
 </Warning>
 
 ### Using CoreWriter for spot/perps transfers
+
+From a wallet, move USDC between spot and perps with the Python SDK's `usd_class_transfer()` method. Use CoreWriter when a smart contract makes the transfer. The script below calls CoreWriter from a wallet to show the encoding.
+
+<Warning>
+Hyperliquid lowers the mempool priority of any user who has ever sent a CoreWriter action directly. Run this script only from a test wallet. Calls that go through a smart contract aren't affected.
+</Warning>
 
 Once USDC is on HyperCore (via the direct transfer method above), you can use the **CoreWriter** system contract to transfer between spot and perps accounts:
 
@@ -443,6 +453,12 @@ CORE_WRITER_ABI = [
         "type": "function"
     }
 ]
+
+def fee_params(w3):
+    """Set the fee cap from the current base fee, which often rises above 0.1 gwei"""
+    tip = w3.to_wei(0.05, 'gwei')
+    base_fee = w3.eth.get_block('latest')['baseFeePerGas']
+    return {'maxFeePerGas': base_fee * 2 + tip, 'maxPriorityFeePerGas': tip}
 
 def transfer_between_spot_perps(amount: float, to_perp: bool = True):
     """
@@ -481,8 +497,7 @@ def transfer_between_spot_perps(amount: float, to_perp: bool = True):
         'from': wallet_address,
         'nonce': w3.eth.get_transaction_count(wallet_address),
         'gas': 100000,
-        'maxFeePerGas': w3.to_wei(0.1, 'gwei'),
-        'maxPriorityFeePerGas': w3.to_wei(0.05, 'gwei'),
+        **fee_params(w3),
     })
 
     signed_tx = w3.eth.account.sign_transaction(tx, config['private_key'])
@@ -510,7 +525,7 @@ The CoreWriter contract (`0x3333333333333333333333333333333333333333`) is an eve
 </Warning>
 
 <Note>
-For simple spot/perps transfers, you can also use the Python SDK's `usd_class_transfer()` method which handles the encoding automatically. The CoreWriter approach is useful when building smart contracts that need to interact with HyperCore—see [Write to HyperCore from a contract with CoreWriter](/docs/hyperliquid-corewriter) for the full contract pattern, the complete action table, and the prerequisites that keep actions from being silently dropped.
+To call CoreWriter from a smart contract, see [Write to HyperCore from a contract with CoreWriter](/docs/hyperliquid-corewriter) for the full contract pattern, the complete action table, and the prerequisites that keep actions from being silently dropped.
 </Note>
 
 ## Token linking
@@ -585,7 +600,7 @@ On testnet, the net transfer from HyperCore to HyperEVM is capped. If you try to
 
 ### New account fees
 
-New HyperCore accounts incur a 1 USDC fee on first deposit:
+New HyperCore accounts incur a 1 USDC fee on first deposit, on mainnet and on testnet:
 
 - Minimum first deposit: >1 USDC + any forwarding fees
 - Deposits ≤1 USDC to new accounts fail silently
@@ -646,7 +661,7 @@ See the [HyperEVM to HyperCore](#hyperevm-to-hypercore) section for complete cod
 | Direction | Approximate cost |
 |-----------|-----------------|
 | HyperCore → HyperEVM | ~200K gas at base price |
-| HyperEVM → HyperCore | ~100K gas (ERC20 transfer) |
+| HyperEVM → HyperCore | ~65K gas to spot or ~95K gas to perps, plus the one-time approval |
 
 ## Best practices
 

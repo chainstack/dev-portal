@@ -88,6 +88,8 @@ A few encoding conventions are easy to get wrong:
 
 ## Encode an action yourself
 
+CoreWriter acts as the contract, so anyone who can call these functions controls the contract's HyperCore funds. Both example contracts let only the deployer call them; keep a check like this in your own contracts.
+
 The contract below wraps two actions—a USD class transfer (move USDC between the perp and spot wallets) and a limit order—and exposes a generic `sendRawAction` passthrough for any action you encode yourself. It depends on nothing but the CoreWriter interface.
 
 ```solidity CoreWriterCaller.sol
@@ -102,9 +104,20 @@ contract CoreWriterCaller {
     ICoreWriter constant CORE_WRITER =
         ICoreWriter(0x3333333333333333333333333333333333333333);
 
+    address public immutable owner;
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
     // Action 7: move USDC between this contract's spot and perp balances.
     // ntl is the amount in perp units (USDC has 6 decimals on the perp side).
-    function usdClassTransfer(uint64 ntl, bool toPerp) external {
+    function usdClassTransfer(uint64 ntl, bool toPerp) external onlyOwner {
         bytes memory action =
             abi.encodePacked(uint8(1), uint24(7), abi.encode(ntl, toPerp));
         CORE_WRITER.sendRawAction(action);
@@ -121,7 +134,7 @@ contract CoreWriterCaller {
         bool reduceOnly,
         uint8 encodedTif,
         uint128 cloid
-    ) external {
+    ) external onlyOwner {
         bytes memory action = abi.encodePacked(
             uint8(1),
             uint24(1),
@@ -131,7 +144,10 @@ contract CoreWriterCaller {
     }
 
     // Escape hatch: send any action by ID with a pre-encoded payload.
-    function sendRawAction(uint24 actionId, bytes calldata payload) external {
+    function sendRawAction(uint24 actionId, bytes calldata payload)
+        external
+        onlyOwner
+    {
         CORE_WRITER.sendRawAction(abi.encodePacked(uint8(1), actionId, payload));
     }
 }
@@ -162,6 +178,17 @@ import {PrecompileLib} from "@hyper-evm-lib/src/PrecompileLib.sol";
 contract TraderVault {
     using CoreWriterLib for *;
 
+    address public immutable owner;
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
     // Move USDC from spot to perp, then place a GTC limit order.
     // Call only after this contract's HyperCore account exists and holds USDC.
     function openPosition(
@@ -170,7 +197,7 @@ contract TraderVault {
         uint64 limitPx,
         uint64 sz,
         uint64 perpUsdc
-    ) external {
+    ) external onlyOwner {
         CoreWriterLib.transferUsdClass(perpUsdc, true); // spot -> perp
         CoreWriterLib.placeLimitOrder(asset, isBuy, limitPx, sz, false, 2, 0);
     }
@@ -206,9 +233,11 @@ A CoreWriter action runs as the *contract's* HyperCore user, and that user must 
 Initializing the account with a HyperEVM-to-HyperCore transfer *in the same block* as the action does not work—the action is still rejected. Fund the contract's HyperCore account in an earlier block, then send actions.
 </Warning>
 
-Send a small amount of USDC to the contract's address on HyperCore in a separate, earlier transaction. You can confirm the account exists on-chain by calling the core-user-exists precompile at `0x0000000000000000000000000000000000000810` (`PrecompileLib.coreUserExists(address)` in `hyper-evm-lib`) before sending the action.
+Send more than 1 USDC to the contract's address on HyperCore in a separate, earlier transaction. The first transfer to a new account pays a [1 USDC activation fee](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/activation-gas-fee). You can confirm the account exists on-chain by calling the core-user-exists precompile at `0x0000000000000000000000000000000000000810` (`PrecompileLib.coreUserExists(address)` in `hyper-evm-lib`) before sending the action.
 
 ### Perp orders need USDC on the perp side
+
+This applies to accounts in standard mode. An account in unified account or portfolio margin mode has one balance, which `spotClearinghouseState` shows, and needs no transfer.
 
 Bridging USDC from HyperEVM lands it in the contract's **spot** balance. A perp limit order draws on the **perp** balance, so a freshly funded contract can hold plenty of USDC and still have its orders dropped. Move funds to the perp side first with a USD class transfer (action 7, `toPerp: true`)—that is why the `TraderVault` example calls `transferUsdClass(perpUsdc, true)` before `placeLimitOrder`.
 
@@ -220,9 +249,17 @@ Setting the account abstraction mode (action 16) is **not** required to place an
 
 `limitPx` and `sz` are scaled by 10^8, but they must also conform to the asset's tick and lot size. Sizes must be rounded to the asset's `szDecimals`: if `szDecimals` is `3`, then `1.001` is valid but `1.0001` is not. A size or price with too many decimals is rejected by HyperCore—again, silently. Read `szDecimals` from the perp-asset-info precompile at `0x000000000000000000000000000000000000080a` (`PrecompileLib.perpAssetInfo(asset).szDecimals`).
 
+### Meet the minimum order value
+
+HyperCore rejects perp orders worth less than \$10, except orders that reduce a position with reduce-only.
+
+### Don't use a multi-sig user
+
+CoreWriter doesn't work for [multi-sig users](https://hyperliquid.gitbook.io/hyperliquid-docs/hypercore/multi-sig).
+
 ### Wait for the action to process
 
-Order actions are delayed on-chain by a few seconds (see [Action timing](#action-timing)). Do not check `openOrders` in the same block and conclude the order was dropped—give it at least one block confirmation first.
+Actions are delayed on-chain by up to a few seconds (see [Action timing](#action-timing)). Do not check `openOrders` in the same block and conclude the order was dropped—give it at least one block confirmation first.
 
 ## Deploy and call the contract
 
@@ -262,17 +299,17 @@ cast send YOUR_CONTRACT_ADDRESS \
   --private-key 0xYOUR_PRIVATE_KEY
 ```
 
-To place a post-only (Alo) limit buy for `0.1` units of asset `0` (BTC on mainnet) at a price of `1000`, with no client order ID. The price is illustrative and far below the market, so the order rests on the book or is rejected and never takes liquidity:
+To place a post-only (Alo) limit buy for `0.001` units of asset `0` (BTC on mainnet) at a price of `30000`, with no client order ID. The price is illustrative and far below the market, so the order rests on the book or is rejected and never takes liquidity:
 
 ```bash
 cast send YOUR_CONTRACT_ADDRESS \
   "limitOrder(uint32,bool,uint64,uint64,bool,uint8,uint128)" \
-  0 true 100000000000 10000000 false 1 0 \
+  0 true 3000000000000 100000 false 1 0 \
   --rpc-url YOUR_CHAINSTACK_HYPERLIQUID_ENDPOINT \
   --private-key 0xYOUR_PRIVATE_KEY
 ```
 
-Here `100000000000` is `1000 * 10^8` (the price) and `10000000` is `0.1 * 10^8` (the size).
+Here `3000000000000` is `30000 * 10^8` (the price) and `100000` is `0.001 * 10^8` (the size).
 
 ## Action timing
 
@@ -283,7 +320,9 @@ CoreWriter actions are not applied the instant the EVM transaction lands. On an 
 3. EVM-to-Core transfers are processed.
 4. CoreWriter actions are processed.
 
-To prevent latency advantages from bypassing the L1 mempool, order actions and vault transfers sent through CoreWriter are delayed on-chain for a few seconds. This has no practical effect on user experience because the user already waits for at least one block confirmation. These delayed actions appear twice in the L1 explorer: first as an enqueuing, then as the HyperCore execution.
+To prevent latency advantages from bypassing the L1 mempool, actions sent through CoreWriter are delayed on-chain for up to a few seconds. This has no practical effect on user experience because the user already waits for at least one block confirmation. These delayed actions appear twice in the L1 explorer: first as an enqueuing, then as the HyperCore execution.
+
+Treat every CoreWriter action as one that can fail or arrive late, and handle both cases in your contract's own state.
 
 ## Verify the result
 
@@ -293,7 +332,7 @@ CoreWriter does not return a value to the caller—`sendRawAction` only emits a 
 - Read it on-chain through the HyperCore read precompiles at `0x0800` and above.
 - Watch the L1 explorer for the enqueuing and execution entries described above.
 
-If an action does not appear, work through [Make sure your action lands](#make-sure-your-action-lands): an uninitialized HyperCore account, funds on the wrong (spot vs perp) side, a size that violates `szDecimals`, or checking before the action delay elapses.
+If an action does not appear, work through [Make sure your action lands](#make-sure-your-action-lands): an uninitialized HyperCore account, funds on the wrong (spot vs perp) side, a size that violates `szDecimals`, an order below the minimum value, or checking before the action delay elapses.
 
 ## Next steps
 
