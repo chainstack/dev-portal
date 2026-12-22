@@ -12,7 +12,68 @@ None
 
 ## Response
 
-* `quantity` — the current max priority fee per gas in Wei
+* `quantity` — the suggested max priority fee per gas in Wei. Always `0x0` on Robinhood Chain.
+
+## Priority fees on Robinhood Chain
+
+Robinhood Chain orders transactions with a [Priority Gas Auction](https://docs.robinhood.com/chain/priority-gas-auction) (PGA). In each block, transactions with a higher priority fee per gas go first, and ties go to the transaction that arrived first. A priority fee is optional: a transaction without one is still included, behind the transactions that pay.
+
+* To bid for an earlier position, set `maxPriorityFeePerGas` on an EIP-1559 transaction. Set `maxFeePerGas` high enough to cover the base fee and the priority fee.
+* To send without a priority fee, set `maxPriorityFeePerGas` to `0`.
+* In a legacy transaction, any `gasPrice` above the base fee is charged as a priority fee.
+
+The node doesn't suggest a priority fee. `eth_maxPriorityFeePerGas` returns `0x0`, and [eth_feeHistory](/reference/robinhood-eth-feehistory) returns `0x0` for every `reward`, even for blocks where transactions paid one. To choose a priority fee, read what recent transactions paid: the `gasPrice` of an included transaction minus the `baseFeePerGas` of its block.
+
+<CodeGroup>
+```javascript ethers.js
+const { JsonRpcProvider, formatUnits } = require("ethers");
+
+const provider = new JsonRpcProvider("CHAINSTACK_NODE_URL");
+const BLOCKS = 20;
+
+async function main() {
+  const latest = await provider.getBlockNumber();
+  const fees = [];
+  for (let n = latest; n > latest - BLOCKS; n--) {
+    const block = await provider.send("eth_getBlockByNumber", ["0x" + n.toString(16), true]);
+    for (const tx of block.transactions) {
+      // Types 0x64 and up are Nitro system and parent chain transactions
+      if (Number(tx.type) >= 0x64) continue;
+      fees.push(BigInt(tx.gasPrice) - BigInt(block.baseFeePerGas));
+    }
+  }
+  fees.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const p of [50, 75, 90]) {
+    const fee = fees[Math.floor((fees.length - 1) * p / 100)];
+    console.log(`p${p}: ${formatUnits(fee, "gwei")} gwei`);
+  }
+}
+
+main();
+```
+
+```python web3.py
+from web3 import Web3
+
+web3 = Web3(Web3.HTTPProvider("CHAINSTACK_NODE_URL"))
+BLOCKS = 20
+
+latest = web3.eth.block_number
+fees = []
+for n in range(latest, latest - BLOCKS, -1):
+    block = web3.eth.get_block(n, full_transactions=True)
+    for tx in block["transactions"]:
+        # Types 0x64 and up are Nitro system and parent chain transactions
+        if tx["type"] >= 0x64:
+            continue
+        fees.append(tx["gasPrice"] - block["baseFeePerGas"])
+
+fees.sort()
+for p in (50, 75, 90):
+    fee = fees[(len(fees) - 1) * p // 100]
+    print(f"p{p}: {web3.from_wei(fee, 'gwei')} gwei")
+```
+</CodeGroup>
 
 ## `eth_maxPriorityFeePerGas` code examples
 
