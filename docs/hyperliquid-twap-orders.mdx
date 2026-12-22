@@ -9,7 +9,7 @@ TWAP orders split large trades into smaller chunks over time to reduce market im
 **Prerequisites**
 
 - Python 3.9 or higher
-- `hyperliquid-python-sdk` installed (`pip install hyperliquid-python-sdk`)
+- `hyperliquid-python-sdk` and `websockets` installed (`pip install hyperliquid-python-sdk websockets`)
 - [Reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) ([sign up for free](https://console.chainstack.com/))
 </Info>
 
@@ -80,6 +80,8 @@ Randomization (`t: True`) changes the size of each suborder by up to ±20%, whic
 Hyperliquid enforces precision rules on the total size: round it to the base token's `szDecimals`. `spotMeta`, which Chainstack nodes serve, has everything this function needs: the pair's `index` and the tokens' `szDecimals`.
 
 ```python
+from hyperliquid.exchange import Exchange
+from hyperliquid.info import Info
 from hyperliquid.utils import constants
 from hyperliquid.utils.signing import get_timestamp_ms, sign_l1_action, float_to_wire
 
@@ -140,8 +142,10 @@ async def place_twap_order(
         status_info = response_data.get("status", {})
         if "running" in status_info:
             return status_info["running"]["twapId"]
+        # Hyperliquid returns "ok" for a rejected TWAP too, with the reason here
+        raise RuntimeError(f"TWAP rejected: {status_info.get('error', status_info)}")
 
-    return None
+    raise RuntimeError(f"TWAP request failed: {result}")
 ```
 
 <Check>
@@ -158,42 +162,58 @@ A TWAP whose total is worth less than \$100 is rejected, and so is a duration ou
 
 ## Monitoring TWAP execution via WebSocket
 
-Hyperliquid streams TWAPs on their own [WebSocket subscriptions](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions), separate from `orderUpdates` and `userEvents`. Every message carries the TWAP's ID:
+Hyperliquid streams TWAPs on their own [WebSocket subscriptions](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions), separate from `orderUpdates`. TWAP suborder fills also arrive in `userEvents`, under `twapSliceFills`. Every message carries the TWAP's ID:
 
-- `userTwapHistory` — status changes; each `history` item has `twapId`, `state`, `status`, and `time`.
-- `twapStates` — the account's running TWAPs as `[twapId, state]` pairs.
+- `userTwapHistory` — status changes; each `history` item has `twapId`, `state`, `status`, and `time`. `time` is in seconds, while `state.timestamp` is in milliseconds.
+- `twapStates` — the account's running TWAPs as `[twapId, state]` pairs. Each message holds the full current state. The subscription covers spot and the main perp DEX; for a HIP-3 DEX, add its name as `dex`.
 - `userTwapSliceFills` — suborder fills; each item has a `fill` and the `twapId` it belongs to.
 
-The first message on each subscription is a snapshot tagged `isSnapshot: true`. History entries recorded before October 2025 have no `twapId`.
+The first message of `userTwapHistory` and `userTwapSliceFills` is a snapshot tagged `isSnapshot: true`. History entries recorded before October 2025 have no `twapId`.
 
 ```python
-import websockets
+import asyncio
 import json
+
+import websockets
 
 WS_URL = "wss://api.hyperliquid.xyz/ws"  # Hyperliquid public WebSocket API
 
+
+async def heartbeat(websocket):
+    """Hyperliquid closes a connection after 60 seconds without a server message"""
+    while True:
+        await asyncio.sleep(30)
+        await websocket.send(json.dumps({"method": "ping"}))
+
+
 async def monitor_twap_execution(user_address: str, active_twaps: dict):
-    async with websockets.connect(WS_URL) as websocket:
-        for sub_type in ("userTwapHistory", "userTwapSliceFills"):
-            await websocket.send(json.dumps({
-                "method": "subscribe",
-                "subscription": {"type": sub_type, "user": user_address}
-            }))
+    async for websocket in websockets.connect(WS_URL):  # Reconnects after a drop
+        pinger = asyncio.create_task(heartbeat(websocket))
+        try:
+            for sub_type in ("userTwapHistory", "userTwapSliceFills"):
+                await websocket.send(json.dumps({
+                    "method": "subscribe",
+                    "subscription": {"type": sub_type, "user": user_address}
+                }))
 
-        async for message in websocket:
-            data = json.loads(message)
-            channel = data.get("channel")
-            payload = data.get("data", {})
-            if payload.get("isSnapshot"):
-                continue  # history from before the subscription
+            async for message in websocket:
+                data = json.loads(message)
+                channel = data.get("channel")
+                payload = data.get("data", {})
 
-            if channel == "userTwapHistory":
-                for twap_event in payload.get("history", []):
-                    await handle_twap_event(twap_event)
-            elif channel == "userTwapSliceFills":
-                for slice_fill in payload.get("twapSliceFills", []):
-                    await handle_slice_fill(slice_fill, active_twaps)
+                if channel == "userTwapHistory" and not payload.get("isSnapshot"):
+                    for twap_event in payload.get("history", []):
+                        await handle_twap_event(twap_event)
+                elif channel == "userTwapSliceFills" and not payload.get("isSnapshot"):
+                    for slice_fill in payload.get("twapSliceFills", []):
+                        await handle_slice_fill(slice_fill, active_twaps)
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            pinger.cancel()
 ```
+
+A snapshot holds the history from before the subscription, so the monitor skips it. That includes events you missed during a reconnect: if you need those, process the snapshot and drop entries you already have.
 
 Each TWAP event contains `twapId`, `state` (order details), and `status` (execution phase):
 
@@ -407,8 +427,8 @@ async def place_follower_twap_order(
     if not asset_info:
         return None
 
-    # Calculate follower size from a fixed USDC allocation (at least $100),
-    # flooring so the size never exceeds the allocation
+    # Calculate follower size from a fixed USDC allocation, flooring so the size
+    # never exceeds it. Allocate more than $100: flooring lowers the order value
     factor = 10 ** asset_info["szDecimals"]
     follower_total_size = math.floor(
         FIXED_TWAP_VALUE_USDC / asset_info["price"] * factor
@@ -447,8 +467,10 @@ async def place_follower_twap_order(
 
         if "running" in status_info:
             return status_info["running"]["twapId"]
+        # Hyperliquid returns "ok" for a rejected TWAP too, with the reason here
+        raise RuntimeError(f"TWAP rejected: {status_info.get('error', status_info)}")
 
-    return None
+    raise RuntimeError(f"TWAP request failed: {result}")
 ```
 
 <Tip>

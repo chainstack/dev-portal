@@ -16,7 +16,7 @@ HIP-4 introduces outcome markets to Hyperliquid — fully collateralized binary 
 
 ## What HIP-4 outcome markets are
 
-An outcome market is a fully collateralized binary contract priced as a probability between 0 and 1. At expiry, the contract settles to either YES (1) or NO (0) based on a deterministic rule. Each side is held as a native HyperCore asset — there are no ERC-20 wrappers, no Gnosis Conditional Tokens, and no separate matching layer.
+An outcome market is a fully collateralized binary contract priced as a probability between 0 and 1. At expiry, a binary contract settles to either YES (1) or NO (0) based on a deterministic rule. Scalar markets, such as `template:scalarPrice`, settle to a fraction between 0 and 1. Each side is held as a native HyperCore asset — there are no ERC-20 wrappers, no Gnosis Conditional Tokens, and no separate matching layer.
 
 Outcomes share the matching engine, account model, and API surface with spot and perpetuals. Once you handle the asset encoding correctly, every existing tool works — order placement, cancels, modifies, fills, the websocket. There is no leverage and no liquidation. Positions are fully collateralized at open.
 
@@ -52,7 +52,7 @@ For an outcome with id `outcome` and side `side` (only `0` and `1` are valid):
 encoding = 10 * outcome + side
 ```
 
-Side `0` is YES and side `1` is NO, matching the order of `sideSpecs` in `outcomeMeta`. The same `encoding` integer is used in **three different string forms**, each in a different context:
+Side `0` is YES and side `1` is NO, matching the order of `sideSpecs` in `outcomeMeta`. Some templates name the sides differently, for example Long and Short, or two team names. The same `encoding` integer is used in **three different string forms**, each in a different context:
 
 | Form | Used in | Example: outcome 1, side 0 (YES) |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ Side `0` is YES and side `1` is NO, matching the order of `sideSpecs` in `outcom
 | `100_000_000 + encoding` (outcome asset id) | Internal asset references where an integer is needed | `100_000_010` |
 
 <Warning>
-**Two coin strings exist for the same side asset.** The `#` form is what `/info` [`l2Book`](/reference/hyperliquid-info-l2-book) and `Exchange.order(...)` expect. The `+` form is what [`spotClearinghouseState`](/reference/hyperliquid-info-spotclearinghousestate) returns under your account balances. Mixing them up will silently fail to find your position — `l2Book` with `+10` returns nothing, balance lookup with `#10` returns nothing.
+**Two coin strings exist for the same side asset.** The `#` form is what `/info` [`l2Book`](/reference/hyperliquid-info-l2-book) and `Exchange.order(...)` expect. The `+` form is what [`spotClearinghouseState`](/reference/hyperliquid-info-spotclearinghousestate) returns under your account balances. Don't mix them up: `l2Book` with a `+` coin returns HTTP `500`, and a balance lookup with a `#` coin finds nothing.
 </Warning>
 
 A small encoding helper:
@@ -163,9 +163,10 @@ The fields on each outcome:
 
 - `name` — `Recurring` for protocol-deployed recurring markets, or `template:<template name>` for deployer markets.
 - `description` — a pipe-separated list of `key:value` pairs. Recurring binaries use `class:priceBinary` with `underlying`, `expiry` (`YYYYMMDD-HHMM` UTC), `targetPrice`, and `period`. Deployer markets carry their template's keywords instead, for example `perp`, `threshold`, and `time`.
-- `sideSpecs` — the side names, YES first.
+- `sideSpecs` — the side names, with side `0` first.
 - `quoteToken` — the token the market quotes and settles in.
-- `venue` and `deployerFeeScale` — present on deployer markets; `venue` is the deployer's venue name.
+- `venue` — the deployer's venue name, present on deployer markets.
+- `deployerFeeScale` — the deployer's fee scale. Some deployer markets don't have it.
 
 Questions carry `namedOutcomes` (the outcomes that can settle to YES), a `fallbackOutcome`, and `settledNamedOutcomes`. The recurring BTC price-bucket question uses `class:priceBucket` with two `priceThresholds`. The top-level `deployers` array lists each deployer with its venue and sub-deployers.
 
@@ -244,11 +245,16 @@ def make_clients(
             info.name_to_coin[coin] = coin
             exchange.info.coin_to_asset[coin] = asset_id
             exchange.info.name_to_coin[coin] = coin
+            # Outcome sizes are whole numbers
+            info.asset_to_sz_decimals[asset_id] = 0
+            exchange.info.asset_to_sz_decimals[asset_id] = 0
 
     return info, exchange
 ```
 
 The `if coin in info.coin_to_asset: continue` guard is defensive: if a future SDK release adds native HIP-4 support, the patch becomes a no-op rather than producing duplicate entries. Pin a tested SDK version in your `requirements.txt` regardless.
+
+The patch covers only the outcomes that are live when it runs. Create the clients again, or rerun the loop, when new recurring outcomes appear.
 
 ## Settlement mechanics
 
@@ -358,7 +364,7 @@ To bet against an outcome, buy its NO side. On the merged book, buying NO at pri
 
 ## Fees, mint, normal trade, and burn
 
-Outcome trading **only charges fees when closing or settling, not when opening**. Buys that open or add to a position pay no fee; sells that close a position and merges pay the fee, in USDC. Only fee-paying volume counts toward your volume. The matching engine classifies every fill into one of six cases:
+Outcome trading **only charges fees when closing or settling, not when opening**. Buys that open or add to a position pay no fee. Sells that close a position, merges, and the settlement of a winning side pay the fee, in USDC. Only fee-paying volume counts toward your volume. The matching engine classifies every fill into one of six cases:
 
 | Case | What happened | Fee and volume |
 | --- | --- | --- |

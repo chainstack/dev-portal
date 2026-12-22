@@ -43,15 +43,62 @@ HyperEVM contracts access HyperCore data directly through **precompiles**, elimi
 
 The most sophisticated applications leverage both layers simultaneously. By bridging assets between HyperCore and HyperEVM, developers enable tokens to trade on the order book while maintaining full composability with the broader DeFi ecosystem.
 
-## Why proprietary methods require official Hyperliquid RPC
+## Why some HyperCore methods need the public Hyperliquid API
 
-Third-party RPC providers run non-validator nodes using the official open-source node software from the [hyperliquid-dex/node](https://github.com/hyperliquid-dex/node) GitHub repository. These nodes synchronize blockchain state but do not participate in consensus or order matching. [Chainstack fully supports HyperEVM and a subset of HyperCore query methods](https://chainstack.com/build-better-with-hyperliquid/).
+Third-party RPC providers run non-validator nodes with Hyperliquid's official node software, distributed as a prebuilt binary through the [hyperliquid-dex/node](https://github.com/hyperliquid-dex/node) GitHub repository. These nodes follow the chain and compute the same HyperCore state, including the order books, but don't take part in consensus. [Chainstack fully supports HyperEVM and a subset of HyperCore query methods](https://chainstack.com/build-better-with-hyperliquid/).
 
 <Warning>
 The `/exchange` endpoint is completely unavailable on non-validator nodes. You must route trading operations through `api.hyperliquid.xyz`, which forwards signed actions to validators for consensus processing.
 </Warning>
 
-While the node software includes a `--serve-info` flag to expose local info queries, it provides only a subset of capabilities. The official documentation notes that "historical time series queries and websockets are not currently supported" on self-hosted info servers. Queries requiring real-time order book state like [`l2Book`](/reference/hyperliquid-info-l2-book) or live trading feeds like [`recentTrades`](/reference/hyperliquid-info-recent-trades) depend on the active matching engine, not replicated blockchain data.
+The node's built-in info server answers only the queries it can compute from its current state. Historical time series and WebSocket subscriptions are [not supported](https://github.com/hyperliquid-dex/node#evm-and-info-servers), and neither are [`allMids`](/reference/hyperliquid-info-allmids), [`l2Book`](/reference/hyperliquid-info-l2-book), [`recentTrades`](/reference/hyperliquid-info-recent-trades), [`candleSnapshot`](/reference/hyperliquid-info-candle-snapshot), and [`userFills`](/reference/hyperliquid-info-user-fills). Send these requests to the public Hyperliquid API.
+
+If you run your own node, you can build this data yourself: the node's `--write-*` flags write fills, order statuses, and order book changes to disk.
+
+### Read live prices from a Chainstack endpoint
+
+HyperEVM has read precompiles that return HyperCore prices, so you can get the mark price, the oracle price, and the best bid and ask of a perp with `eth_call` on `/evm`. The call data is the perp's index in the `universe` array of [meta](/reference/hyperliquid-info-meta), as a 32-byte integer. Divide the result by 10^(6 − `szDecimals`).
+
+| Precompile address | Returns |
+| --- | --- |
+| `0x0000000000000000000000000000000000000806` | Mark price |
+| `0x0000000000000000000000000000000000000807` | Oracle price |
+| `0x000000000000000000000000000000000000080e` | Best bid and best ask |
+
+<CodeGroup>
+```python Python
+import requests
+
+ENDPOINT = "YOUR_CHAINSTACK_ENDPOINT"  # without /evm or /info
+COIN = "HYPE"
+
+
+def post(path, body):
+    response = requests.post(f"{ENDPOINT}{path}", json=body, timeout=30)
+    response.raise_for_status()
+    return response.json()
+
+
+universe = post("/info", {"type": "meta"})["universe"]
+index = next(i for i, asset in enumerate(universe) if asset["name"] == COIN)
+scale = 10 ** (6 - universe[index]["szDecimals"])
+
+
+def read(precompile):
+    call = {"to": precompile, "data": f"0x{index:064x}"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "eth_call", "params": [call, "latest"]}
+    data = post("/evm", body)["result"][2:]
+    return [int(data[i:i + 64], 16) / scale for i in range(0, len(data), 64)]
+
+
+mark = read("0x0000000000000000000000000000000000000806")[0]
+oracle = read("0x0000000000000000000000000000000000000807")[0]
+bid, ask = read("0x000000000000000000000000000000000000080e")
+print(f"{COIN}: mark {mark}, oracle {oracle}, bid {bid}, ask {ask}")
+```
+</CodeGroup>
+
+The precompiles return only the top of the order book. For more levels, use `l2Book` on the public Hyperliquid API.
 
 Third-party providers fully support HyperEVM through the `--serve-eth-rpc` flag, offering standard JSON-RPC methods ([`eth_call`](/reference/hyperliquid-evm-eth-call), [`eth_getLogs`](/reference/hyperliquid-evm-eth-get-logs), [`eth_blockNumber`](/reference/hyperliquid-evm-eth-block-number)) with enhanced infrastructure—better uptime, archive access, and geographic distribution. This creates a complementary model: official APIs handle trading operations exclusively, while third-party providers like [Chainstack's Hyperliquid RPC endpoint](https://chainstack.com/hyperliquid-rpc-node/) optimize smart contract access.
 

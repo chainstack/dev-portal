@@ -5,7 +5,7 @@ description: "Places a TWAP (Time-Weighted Average Price) order that splits a la
 ---
 
 <Info>
-You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as the open-source node implementation does not support it yet. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
+You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as Hyperliquid's node software does not support it. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
 </Info>
 
 <Note>
@@ -30,25 +30,27 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 
 * `action` (object, required) — The action object containing:
   * `type` (string) — Must be `"twapOrder"`
-  * `a` (integer) — Asset index
-  * `b` (boolean) — Is buy order
-  * `s` (string) — Total size
-  * `r` (boolean) — Reduce only
-  * `m` (integer) — Duration in minutes
-  * `t` (boolean) — Randomize slice timing
+  * `twap` (object) — The TWAP order:
+    * `a` (integer) — Asset index
+    * `b` (boolean) — Is buy order
+    * `s` (string) — Total size. The order must be worth at least \$100
+    * `r` (boolean) — Reduce only
+    * `m` (integer) — Duration in minutes, from `5` to `10080` (7 days). Version 0.33.3 of the TypeScript SDK accepts at most `1440`
+    * `t` (boolean) — Randomize slice timing
 * `nonce` (number, required) — Current timestamp in milliseconds (must be recent)
 * `signature` (object, required) — EIP-712 signature of the action
 
 ### Optional parameters
 
 * `vaultAddress` (string, optional) — Address when trading on behalf of a vault or subaccount
+* `expiresAfter` (number, optional) — Timestamp in milliseconds after which the request is rejected
 
 ## Returns
 
 Returns an object with the action status:
 
 * `status` — `"ok"` if request processed
-* `response` — Contains action result data
+* `response` — Contains action result data. For a running order, `data.status.running.twapId` is the ID that [twapCancel](/reference/hyperliquid-exchange-twap-cancel) needs
 
 ## Example request
 
@@ -58,7 +60,17 @@ Returns an object with the action status:
 curl -X POST https://api.hyperliquid.xyz/exchange \
   -H "Content-Type: application/json" \
   -d '{
-    "action": {"type": "twapOrder"},
+    "action": {
+      "type": "twapOrder",
+      "twap": {
+        "a": 0,
+        "b": true,
+        "s": "0.01",
+        "r": false,
+        "m": 30,
+        "t": true
+      }
+    },
     "nonce": 1234567890123,
     "signature": {...}
   }'
@@ -79,7 +91,7 @@ const data = await client.twapOrder({
     b: true, // is buy
     s: "1", // total size
     r: false, // reduce only
-    m: 10, // duration in minutes (5–1440)
+    m: 10, // duration in minutes
     t: true, // randomize slice timing
   },
 });

@@ -9,7 +9,7 @@ Copy trading on Hyperliquid requires more than just watching orders—you need p
 **Prerequisites**
 
 - Python 3.9 or higher
-- `hyperliquid-python-sdk` installed (`pip install hyperliquid-python-sdk`)
+- `hyperliquid-python-sdk` and `websockets` installed (`pip install hyperliquid-python-sdk websockets`)
 - [Reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) ([sign up for free](https://console.chainstack.com/))
 </Info>
 
@@ -19,11 +19,21 @@ Hyperliquid provides two essential WebSocket channels for monitoring trading act
 
 **`orderUpdates`** delivers `WsOrder[]` events containing order status changes—when orders are placed, modified, or canceled. This is your primary signal for mirroring trading decisions.
 
-**`userEvents`** provides `WsUserEvent` data: fills, funding payments, liquidations, and `nonUserCancel` events for orders that Hyperliquid canceled rather than the user. TWAP orders don't appear in either channel; they have their own `twapStates` and `userTwapHistory` subscriptions, covered in [TWAP order execution and monitoring](/docs/hyperliquid-twap-orders).
+**`userEvents`** provides `WsUserEvent` data: fills, funding payments, liquidations, and `nonUserCancel` events for orders that Hyperliquid canceled rather than the user. The messages of this subscription arrive with `"channel": "user"`. TWAP suborders don't appear in `orderUpdates`. Their fills arrive here under `twapSliceFills` instead of `fills`, and TWAP orders also have their own `twapStates` and `userTwapHistory` subscriptions, covered in [TWAP order execution and monitoring](/docs/hyperliquid-twap-orders).
 
 Together, these channels give you a complete picture of a trader's activity:
 
 ```python
+import asyncio
+import json
+from typing import Dict, Optional
+
+from hyperliquid.exchange import Exchange
+from hyperliquid.info import Info
+from hyperliquid.utils import constants
+
+LEADER_ADDRESS = "0xLEADER_ADDRESS"
+
 order_subscription = {
     "method": "subscribe",
     "subscription": {"type": "orderUpdates", "user": LEADER_ADDRESS}
@@ -33,10 +43,9 @@ events_subscription = {
     "method": "subscribe",
     "subscription": {"type": "userEvents", "user": LEADER_ADDRESS}
 }
-
-await websocket.send(json.dumps(order_subscription))
-await websocket.send(json.dumps(events_subscription))
 ```
+
+[Sequential processing](#sequential-processing-simplified-for-testing) shows how to send these subscriptions and keep the connection open.
 
 ## How spot markets work on Hyperliquid
 
@@ -72,11 +81,13 @@ def detect_market_type(coin_field):
         return "SPOT"  # "@123" = spot index format
     elif "/" in coin_field:
         return "SPOT"  # "PURR/USDC" = spot pair name
+    elif coin_field.startswith("#"):
+        return "OUTCOME"  # "#10" = outcome market side
     else:
-        return "PERP"  # "BTC", "ETH" = perpetual contracts
+        return "PERP"  # "BTC", "xyz:NVDA" = perpetual contracts
 ```
 
-This logic follows Hyperliquid's naming convention: if the coin starts with `@` or contains `/`, it's a spot market. Otherwise, it's a perpetual contract.
+This logic follows Hyperliquid's naming convention: if the coin starts with `@` or contains `/`, it's a spot market. If it starts with `#`, it's one side of an outcome market. Otherwise, it's a perpetual contract.
 
 Filter to spot-only mirroring:
 
@@ -159,11 +170,12 @@ Orders on Hyperliquid go through a lifecycle with specific state transitions. Wh
 - `delistedCanceled` — the asset was delisted
 - `scheduledCancel` — the scheduled cancel deadline (dead man's switch) passed
 - `selfTradeCanceled` — self-trade prevention
+- `insufficientWeiCanceled` — the spot balance no longer covers the order
 - `reduceOnlyCanceled`, `siblingFilledCanceled`, `liquidatedCanceled`, `openInterestCapCanceled`, `vaultWithdrawalCanceled`
 
-The full list is in the official [order status values](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint#query-order-status-by-oid-or-cloid). Cancel the follower order for any of them.
+The official docs list the [order status values](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint#query-order-status-by-oid-or-cloid), but the API also sends others, such as `insufficientWeiCanceled`. Match the ending of the status instead of a fixed list, and cancel the follower order for any of them.
 
-**`filled` status** — Order fully executed. You'll also see detailed fill information in the `userEvents` channel.
+**`filled` status** — The order finished filling. For IOC and market orders, a non-zero `sz` is the part that didn't fill. You'll also see detailed fill information in the `userEvents` channel.
 
 ### How order modifications work
 
@@ -174,12 +186,13 @@ When a trader modifies an order on Hyperliquid (changes price or size), the exch
 This means you don't need special modification logic—simply handle cancellations and new orders:
 
 ```python
-# Statuses that take a leader order off the book without a fill
-CANCEL_STATUSES = {
-    "canceled", "marginCanceled", "vaultWithdrawalCanceled", "openInterestCapCanceled",
-    "selfTradeCanceled", "reduceOnlyCanceled", "siblingFilledCanceled",
-    "delistedCanceled", "liquidatedCanceled", "scheduledCancel",
-}
+order_mappings: Dict[int, int] = {}  # leader_order_id -> follower_order_id
+
+
+def is_cancel_status(status: str) -> bool:
+    """Match canceled, scheduledCancel, and every status that ends the same way"""
+    return status.lower().endswith(("canceled", "cancel"))
+
 
 async def handle_leader_order_events(data: dict, exchange: Exchange, info: Info):
     """Process order lifecycle events from leader"""
@@ -201,15 +214,21 @@ async def handle_leader_order_events(data: dict, exchange: Exchange, info: Info)
                 # Store mapping for future cancellations
                 order_mappings[leader_order_id] = follower_order_id
 
-        elif status in CANCEL_STATUSES and leader_order_id in order_mappings:
+        elif is_cancel_status(status) and leader_order_id in order_mappings:
             # Leader's order was canceled, by the leader or by the system - cancel our follower order
             follower_order_id = order_mappings[leader_order_id]
             await cancel_follower_order(exchange, follower_order_id, coin_field)
             # Remove from mapping - this order is no longer active
             del order_mappings[leader_order_id]
+
+        elif status == "filled":
+            # The follower order stays on the book at its own price until it fills
+            order_mappings.pop(leader_order_id, None)
 ```
 
-The `order_mappings` dictionary tracks active orders by mapping each leader order ID to your corresponding follower order ID. This allows you to cancel the correct follower order when the leader cancels
+The `order_mappings` dictionary tracks active orders by mapping each leader order ID to your corresponding follower order ID. This allows you to cancel the correct follower order when the leader cancels.
+
+When the leader sends an order that fills immediately, you receive `open` and `filled` right after each other. The follower order can still rest on the book if the price has moved. Decide whether your bot should cancel it after a timeout.
 
 ## Placing orders with the Hyperliquid SDK
 
@@ -221,7 +240,7 @@ result = exchange.order(
     is_buy=True,            # True for buy, False for sell
     sz=order_size,          # Calculated with proper precision from metadata
     limit_px=price,         # Limit price - protects against slippage
-    order_type=HLOrderType({"limit": {"tif": "Gtc"}}),  # Good-til-canceled
+    order_type={"limit": {"tif": "Gtc"}},  # Good-til-canceled
     reduce_only=False       # False = can open new positions
 )
 ```
@@ -280,8 +299,6 @@ When building your bot, you probably don't want to manage two separate wallets a
 **The solution**: Track which orders are follower-placed and skip them:
 
 ```python
-order_mappings: Dict[int, int] = {}  # leader_order_id -> follower_order_id
-
 # In event handler
 if leader_order_id in order_mappings.values():
     # This order ID is a follower order we placed - skip it
@@ -316,26 +333,57 @@ When WebSocket messages arrive, you have two architectural choices:
 For testing and learning, sequential processing is simpler:
 
 ```python
-message_queue = asyncio.Queue()
+import websockets
 
-async def message_receiver():
-    """Receive messages and queue them"""
-    async for message in websocket:
-        await message_queue.put(message)
+WS_URL = "wss://api.hyperliquid.xyz/ws"  # On testnet, wss://api.hyperliquid-testnet.xyz/ws
 
-async def message_processor():
+
+async def heartbeat(websocket):
+    """Keep a quiet connection open"""
+    while True:
+        await asyncio.sleep(30)
+        await websocket.send(json.dumps({"method": "ping"}))
+
+
+async def message_receiver(message_queue: asyncio.Queue):
+    """Receive messages and queue them, reconnecting when the connection drops"""
+    async for websocket in websockets.connect(WS_URL):
+        pinger = asyncio.create_task(heartbeat(websocket))
+        try:
+            await websocket.send(json.dumps(order_subscription))
+            await websocket.send(json.dumps(events_subscription))
+            async for message in websocket:
+                await message_queue.put(message)
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            pinger.cancel()
+
+
+async def message_processor(message_queue: asyncio.Queue, exchange: Exchange, info: Info):
     """Process messages one at a time"""
-    while running:
-        message = await asyncio.wait_for(message_queue.get(), timeout=1.0)
-        data = json.loads(message)
-        await handle_leader_order_events(data, exchange, info)
+    while True:
+        data = json.loads(await message_queue.get())
+        # Subscription confirmations, pongs, and userEvents arrive on other channels
+        if data.get("channel") == "orderUpdates":
+            await handle_leader_order_events(data, exchange, info)
         message_queue.task_done()
 
-# Run both tasks concurrently
-await asyncio.gather(message_receiver(), message_processor())
+
+async def run_bot(exchange: Exchange, info: Info):
+    """Run both tasks concurrently"""
+    message_queue = asyncio.Queue()
+    await asyncio.gather(
+        message_receiver(message_queue),
+        message_processor(message_queue, exchange, info),
+    )
 ```
 
 The receiver task puts messages in the queue as fast as they arrive. The processor task pulls one message, processes it completely (place order, update mapping, etc.), marks it done, then moves to the next.
+
+Hyperliquid closes a connection after 60 seconds without a message from the server, so the heartbeat sends a `ping` every 30 seconds. The server answers with a `pong`, which keeps a quiet connection open.
+
+After a reconnect, you may have missed events. Compare the leader's current orders from [`openOrders`](/reference/hyperliquid-info-openorders) with `order_mappings`, and cancel follower orders whose leader order is gone.
 
 **When to upgrade to parallel**: When you're mirroring algorithmic traders or high-frequency strategies that place 10+ orders per second. At that scale, you need concurrent processing with proper state locking.
 
