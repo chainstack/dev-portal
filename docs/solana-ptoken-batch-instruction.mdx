@@ -74,19 +74,20 @@ In practice the gains are real but modest, so treat `batch` as a compute optimiz
 
 ## Batch via CPI in Rust
 
-For new programs, the [`pinocchio-token`](https://docs.rs/pinocchio-token/0.6.0/pinocchio_token/) crate gives you an idiomatic `Batch` builder and an `IntoBatch` trait implemented for every instruction type.
+For new programs, the [`pinocchio-token`](https://docs.rs/pinocchio-token/0.9.0/pinocchio_token/) crate gives you an idiomatic `Batch` builder and an `IntoBatch` trait implemented for every instruction type.
 
 ```toml Cargo.toml
 [dependencies]
-pinocchio = "0.7"
-pinocchio-token = "0.6"
+pinocchio = "0.12"
+pinocchio-token = "0.9"
 ```
 
 ```rust Rust
-use pinocchio::{account_info::AccountInfo, program_error::ProgramError, ProgramResult};
+use core::mem::MaybeUninit;
+use pinocchio::{error::ProgramError, AccountView, ProgramResult};
 use pinocchio_token::instructions::{Batch, IntoBatch, Transfer};
 
-pub fn process_swap(accounts: &[AccountInfo]) -> ProgramResult {
+pub fn process_swap(accounts: &[AccountView]) -> ProgramResult {
     let [src_a, dst_a, src_b, dst_b, authority, _rest @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
@@ -94,27 +95,26 @@ pub fn process_swap(accounts: &[AccountInfo]) -> ProgramResult {
     // Pre-allocate the batch buffers on the stack.
     // Data buffer = header_data_len(N) + sum of each sub-instruction's data size.
     // A Transfer is 9 bytes (1 discriminator + 8 amount); here N = 2.
-    let mut data_buf = [core::mem::MaybeUninit::<u8>::uninit(); Batch::header_data_len(2) + 9 + 9];
-    let mut ix_accounts_buf = [core::mem::MaybeUninit::uninit(); 6]; // 3 + 3 accounts
-    let mut cpi_accounts_buf = [core::mem::MaybeUninit::uninit(); 4]; // unique accounts
+    let mut data = [const { MaybeUninit::<u8>::uninit() }; Batch::header_data_len(2) + 9 + 9];
+    // Each Transfer adds 3 accounts to both account buffers, repeated accounts included.
+    let mut instruction_accounts = [const { MaybeUninit::uninit() }; 6];
+    let mut cpi_accounts = [const { MaybeUninit::uninit() }; 6];
 
-    let mut batch = Batch::new(&mut data_buf, &mut ix_accounts_buf, &mut cpi_accounts_buf)?;
+    let mut batch = Batch::new(&mut data, &mut instruction_accounts, &mut cpi_accounts)?;
 
-    // First transfer: src_a -> dst_a
-    Transfer { from: src_a, to: dst_a, authority, amount: 1_000_000 }.into_batch(&mut batch)?;
+    Transfer::new(src_a, dst_a, authority, 1_000_000).into_batch(&mut batch)?;
+    Transfer::new(src_b, dst_b, authority, 500_000).into_batch(&mut batch)?;
 
-    // Second transfer: src_b -> dst_b
-    Transfer { from: src_b, to: dst_b, authority, amount: 500_000 }.into_batch(&mut batch)?;
-
-    // One CPI for both transfers — the 1,000 CU base cost is paid only once.
-    batch.invoke()
+    // One CPI for both transfers — the CPI base cost is paid only once.
+    // SAFETY: no account data or lamports are borrowed between into_batch and this call.
+    unsafe { batch.invoke_unchecked() }
 }
 ```
 
 Programs already built on the `spl-token` crate can still use `batch` by constructing the instruction data in the wire format above and issuing a normal `invoke` to the token program ID — it works because p-token runs at that same address. For new code, `pinocchio-token` is the cleaner path.
 
 <Warning>
-`Batch::new` requires you to pre-size three stack buffers before building the batch. Get the data-buffer size wrong (`header_data_len(N)` plus each sub-instruction's data length) and you get a runtime `ProgramError`, not a compile error.
+`Batch::new` requires you to pre-size three stack buffers before building the batch. If a buffer is too small, including an account buffer that doesn't count repeated accounts, you get a runtime `ProgramError`, not a compile error.
 </Warning>
 
 ## Build a batch instruction in TypeScript
