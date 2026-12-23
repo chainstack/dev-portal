@@ -26,19 +26,20 @@ This page focuses on the two middle options, Pinocchio and Quasar, since [Anchor
 
 The trade-off is that Pinocchio gives you no safety nets. There is no framework-provided owner check, signer check, discriminator validation, or writable assertion — you implement all of them. You think in terms of instruction data, account data, and the owner field, not instructions and validated accounts.
 
-Pinocchio offers two entry-point macros:
+Pinocchio 0.12 offers three entry-point macros:
 
 * `entrypoint!` — parses the whole input (all accounts and instruction data) before calling your function. Best for programs with many instructions, where that one-time parse is amortized.
+* `entrypoint_with_r2!` — takes the same function as `entrypoint!`, but reads the account pointers that the runtime passes to the program ([SIMD-0449](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0449-direct-account-pointers-in-program-input.md)) instead of parsing the input. The entry-point cost stays at a few compute units however many accounts you pass, while `entrypoint!` spends about 134 compute units on 16 accounts. SIMD-0449 is active on Mainnet, Devnet, and Testnet, and a local test validator must support it too.
 * `lazy_program_entrypoint!` — hands you a context and parses nothing until you ask for it, so you pay only for the accounts and data you touch. Best for programs with one or a few instructions; it dropped the memo program's compute by roughly 80–87%. Note that, unlike the standard entry point, it does not detect duplicate accounts for you.
 
 A minimal program routes on a discriminator byte and validates accounts by hand:
 
 ```rust Rust
-// pinocchio = "0.11"
+// pinocchio = "0.12"
 use pinocchio::error::ProgramError;
-use pinocchio::{entrypoint, AccountView, Address, ProgramResult};
+use pinocchio::{entrypoint_with_r2, AccountView, Address, ProgramResult};
 
-entrypoint!(process_instruction);
+entrypoint_with_r2!(process_instruction);
 
 pub fn process_instruction(
     program_id: &Address,
@@ -53,7 +54,7 @@ pub fn process_instruction(
     if !authority.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
     }
-    if counter.owner() != program_id {
+    if !counter.owned_by(program_id) {
         return Err(ProgramError::IncorrectProgramId);
     }
 
@@ -65,7 +66,7 @@ pub fn process_instruction(
 ```
 
 <Note>
-Pinocchio's type names have shifted across releases — 0.11 uses `AccountView` and `Address`, where older versions used `AccountInfo` and `Pubkey`. Pin a version and follow [docs.rs/pinocchio](https://docs.rs/pinocchio/latest/pinocchio/) for the exact API. The no-allocator mode also forbids heap types (`String`, `Vec`) anywhere in the program, including transitively through dependencies.
+Pinocchio's API shifts across releases. In 0.12, `owner()` returns an `Address` instead of a reference, so check the owner with `owned_by()`. Older releases use `AccountInfo` and `Pubkey` instead of `AccountView` and `Address`. Pin a version and follow [docs.rs/pinocchio](https://docs.rs/pinocchio/latest/pinocchio/) for the exact API. The no-allocator mode also forbids heap types (`String`, `Vec`) anywhere in the program, including transitively through dependencies.
 </Note>
 
 ## Quasar
@@ -134,7 +135,7 @@ So the choice between Pinocchio and Quasar is not an efficiency contest. Quasar 
 
 * Quasar is beta and unaudited — its README states it "has not been audited. APIs may change. Use at your own risk." It ships through its own CLI (`quasar init`) rather than versioned crates.io releases (the published `0.0.0` crate is a placeholder), so pin to a specific commit and expect breaking changes. Do not ship it to production without your own audit. Its 1-byte discriminators are also incompatible with Anchor's 8-byte scheme, which matters if you parse or migrate across both.
 * Pinocchio has no safety nets — a single missed owner, signer, or discriminator check is a vulnerability. Pin a version, since the API has shifted across releases.
-* An Anchor v2 built on a Pinocchio entry point is in development (not released as of this writing) and may reshape this comparison once it ships.
+* Anchor 2.0, which is built on Pinocchio, is available as a release candidate and may reshape this comparison once it ships.
 
 <Visibility for="humans">
 <Check>

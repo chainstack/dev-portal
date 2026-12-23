@@ -4,22 +4,22 @@ description: "Use Solana durable nonces for offline signing, delayed submission,
 ---
 
 **TLDR:**
-* Normal Solana transactions expire after ~80 seconds (150 slots) because they reference a recent blockhash.
+* Normal Solana transactions expire after 150 blocks, about 30 seconds on Mainnet, because they reference a recent blockhash.
 * Durable nonces replace the recent blockhash with a stored nonce value, removing the expiry window entirely.
 * The nonce must be advanced as the first instruction in the transaction.
 * This enables offline signing, scheduled transactions, and multi-party approval flows.
 
 <Note>
-Solana plans to deprecate durable nonces. They still work on Mainnet, and no removal date is set. See Solana's [durable nonce deprecation](https://solana.com/upgrades/durable-nonce-deprecation) page for the timeline and the replacement.
+Solana plans to remove durable nonces. They still work on Mainnet, and no removal date is set. See [What changes when durable nonces are removed](#what-changes-when-durable-nonces-are-removed).
 </Note>
 
 ## The problem: blockhash expiry
 
-Every Solana transaction includes a `recentBlockhash` — a reference to a recent block that acts as a timestamp and replay-prevention mechanism. If the transaction is not confirmed within ~150 slots (~80 seconds), it expires and is dropped.
+Every Solana transaction includes a `recentBlockhash` — a reference to a recent block that acts as a timestamp and replay-prevention mechanism. If the transaction is not included within 150 blocks, about 30 seconds on Mainnet, it expires and is dropped.
 
 This is a problem when:
 * **Offline signing** — the signer is air-gapped and can't access the network in real time
-* **Multi-sig approval** — multiple parties need to sign, which takes longer than 80 seconds
+* **Multi-sig approval** — multiple parties need to sign, which takes longer than 30 seconds
 * **Scheduled execution** — you want to build a transaction now and submit it later
 * **Custodial workflows** — approval chains in enterprise systems
 
@@ -53,6 +53,17 @@ Get a [reliable Solana RPC node](https://chainstack.com/build-better-with-solana
 You can sign up with your GitHub, X, Google, or Microsoft account.
 </Check>
 </Visibility>
+
+## What changes when durable nonces are removed
+
+[SIMD-0723](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0723-remove-durable-nonces.md) proposes to remove durable nonces from Solana. The proposal is a draft without an activation date. Once it is active, every transaction needs a recent blockhash:
+
+* A signed durable nonce transaction that has not landed fails with `BlockhashNotFound` and can never land. Submit pending transactions before the activation, or sign them again with a recent blockhash.
+* Nonce accounts stay as they are. The System Program nonce instructions, including withdrawals, keep working in transactions with a recent blockhash.
+
+The replacement for offline and delayed signing is an on-chain program that verifies signatures. Two are in development: [Programmatic Signer](https://github.com/solana-program/programmatic-signer), which is on Devnet only, and [Vector](https://github.com/blueshift-gg/vector). Neither has a completed audit, so don't use them with Mainnet funds yet.
+
+See Solana's [durable nonce deprecation](https://solana.com/upgrades/durable-nonce-deprecation) page for the timeline.
 
 ## Prerequisites
 
