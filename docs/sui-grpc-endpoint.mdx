@@ -3,12 +3,13 @@ title: "Sui gRPC endpoint"
 description: "The Chainstack Sui endpoint serves gRPC, the interface that replaces Sui JSON-RPC, with deep checkpoint retention and x-token authentication. Sui Mainnet Global Nodes also serve GraphQL on the same endpoint."
 ---
 
-The Chainstack Sui endpoint serves gRPC, the interface that replaces JSON-RPC, which Sui removed from the full node in v1.82 — see [Migrate Sui from JSON-RPC to gRPC and GraphQL](/docs/sui-migrate-json-rpc-to-grpc). Sui Mainnet Global Nodes also serve GraphQL for filtered queries on the same endpoint — see [Sui GraphQL endpoint](/docs/sui-graphql-endpoint).
+The Chainstack Sui endpoint serves gRPC, the interface that replaces JSON-RPC, which Sui removed from the full node in v1.82 — see [Migrate Sui from JSON-RPC to gRPC and GraphQL](/docs/sui-migrate-json-rpc-to-grpc). Sui Mainnet Global Nodes also serve GraphQL on the same endpoint — see [Sui GraphQL endpoint](/docs/sui-graphql-endpoint).
 
 ## What you get
 
 - One endpoint — native gRPC over HTTP/2 and gRPC-Web over HTTPS, plus GraphQL on Mainnet from the Growth plan.
 - Deep checkpoint retention — tens of millions of checkpoints of history for point lookups and backfills.
+- Filtered listings on Mainnet and Testnet — transactions by sender or Move call, events by type, and checkpoints, across the node's whole checkpoint window.
 - Server reflection enabled on gRPC — explore services and call methods with grpcurl, no proto compilation needed.
 - `x-token` authentication on gRPC; auth token, basic auth, or `x-token` on GraphQL.
 
@@ -54,6 +55,105 @@ How the window applies to each interface:
 - GraphQL — point lookups share this floor, and filtered transaction and event queries keep a shorter window. `serviceConfig.availableRange` reports each window — see [How far back GraphQL history goes](/docs/sui-graphql-endpoint#how-far-back-graphql-history-goes).
 
 For data older than the window, query an archival service — see Sui's [Archival Store and Service](https://docs.sui.io/develop/accessing-data/archival-store).
+
+## Filter transactions, events, and checkpoints
+
+`LedgerService` lists past transactions, events, and checkpoints that match a filter, on Mainnet and Testnet. The listings replace JSON-RPC's `suix_queryTransactionBlocks`, `suix_queryEvents`, and `sui_getCheckpoints`, and reach back to `lowestAvailableCheckpoint`.
+
+| Method | Filters | Results per request |
+| --- | --- | --- |
+| `ListTransactions` | `sender`, `affected_address`, `affected_object`, `move_call`, `emit_module`, `event_type`, `package_write` (published or upgraded packages) | 50 by default, 500 at most |
+| `ListEvents` | `sender`, `emit_module`, `event_type` | 50 by default, 1,000 at most |
+| `ListCheckpoints` | The `ListTransactions` filters. A checkpoint matches if any of its transactions matches. | 10 by default, 50 at most |
+
+This request returns the latest transaction that called `request_add_stake` in checkpoint 359,000,000 or later:
+
+```bash
+grpcurl -H "x-token: YOUR_X_TOKEN" \
+  -d '{
+    "filter": {
+      "terms": [{
+        "literals": [{
+          "move_call": {
+            "function": "0x0000000000000000000000000000000000000000000000000000000000000003::sui_system::request_add_stake"
+          }
+        }]
+      }]
+    },
+    "start_checkpoint": 359000000,
+    "options": { "limit": 1, "ordering": "ORDERING_DESCENDING" },
+    "read_mask": { "paths": ["digest", "checkpoint", "timestamp"] }
+  }' \
+  sui-mainnet.core.chainstack.com:443 \
+  sui.rpc.v2.LedgerService/ListTransactions
+```
+
+```json
+{
+  "transaction": {
+    "digest": "3z2RSHVZH2aoCX9svwLn9GTkiPGPRHjWosAgNrX51oUQ",
+    "checkpoint": "359061777",
+    "timestamp": "2026-12-23T10:44:17.074Z"
+  },
+  "watermark": {
+    "cursor": "KAE6BhDJz+3gGkoICJGym6sBEAo=",
+    "checkpoint": "359061778"
+  },
+  "end": {
+    "reason": "QUERY_END_REASON_ITEM_LIMIT"
+  }
+}
+```
+
+How to build a request:
+
+- Write package addresses in `move_call`, `emit_module`, and `event_type`, and account addresses in `sender`, in full: `0x` and 64 hex digits. A short address such as `0x3` returns `INVALID_ARGUMENT`.
+- Shorten a path to widen the match. `move_call` takes a package, a module, or a function, and `event_type` takes a package, a module, or a type.
+- Combine conditions with `terms` and `literals`. Literals in one term must all match, and a result needs to match only one term. Set `negated` on a literal to exclude its matches.
+- Set the range with `start_checkpoint` (inclusive) and `end_checkpoint` (exclusive).
+- Set `start_checkpoint` when you list newest first. Without it, a query that finds fewer results than its limit reads past the oldest checkpoint and returns `OUT_OF_RANGE`.
+
+The response is a stream. A `limit` over the maximum returns the maximum number of results, not an error. The last message carries `end.reason`. If the reason is `QUERY_END_REASON_ITEM_LIMIT` or `QUERY_END_REASON_SCAN_LIMIT`, more results can follow: repeat the request with the last `watermark.cursor` as `options.before` when listing newest first, or as `options.after` when listing oldest first.
+
+In TypeScript, use `listTransactions`, `listEvents`, and `listCheckpoints` from `@mysten/sui` 3.0 or later. This script prints the 10 latest staking events, 5 per page:
+
+```typescript TypeScript
+// npm install @mysten/sui
+import { SuiGrpcClient } from '@mysten/sui/grpc';
+import { normalizeSuiAddress } from '@mysten/sui/utils';
+
+const client = new SuiGrpcClient({
+  network: 'mainnet',
+  baseUrl: 'YOUR_CHAINSTACK_SUI_HTTPS_ENDPOINT',
+});
+
+// Expand 0x3 to the full address that filters need
+const suiSystem = normalizeSuiAddress('0x3');
+
+// The oldest checkpoint the node holds
+const { response } = await client.ledgerService.getServiceInfo({});
+const startCheckpoint = response.lowestAvailableCheckpoint;
+
+let before: string | null = null;
+for (let page = 0; page < 2; page++) {
+  const { events, endCursor, hasNextPage } = await client.listEvents({
+    filter: { eventType: `${suiSystem}::validator::StakingRequestEvent` },
+    startCheckpoint,
+    order: 'descending',
+    limit: 5,
+    before,
+  });
+
+  for (const event of events) {
+    console.log(event.checkpoint, event.transactionDigest, event.sender);
+  }
+
+  if (!hasNextPage) break;
+  before = endCursor;
+}
+```
+
+To list the objects an address owns, call `StateService/ListOwnedObjects` with `owner` and, to filter by type, `object_type`. To receive new transactions and events as they happen, use `SubscriptionService` — see [Sui tooling](/docs/sui-tooling#grpc-api).
 
 ## Verify your endpoint
 
