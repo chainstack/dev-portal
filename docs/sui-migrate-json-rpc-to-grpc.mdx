@@ -28,9 +28,9 @@ gRPC and GraphQL are the interfaces Sui supports going forward. gRPC uses HTTP/2
 
 On Chainstack, the migration is **JSON-RPC → gRPC and GraphQL**, and both run on the same node:
 
-- Move performance-sensitive and streaming workloads to **gRPC** — backends, indexers, typed clients, low-latency lookups, transaction submission, and checkpoint streaming.
-- Move filtered and paginated queries to **GraphQL** on Mainnet — transactions by address, events by type, and objects by owner and type. These are the methods with no gRPC equivalent. GraphQL requires the [Growth plan](https://chainstack.com/pricing/) or higher. See [Sui GraphQL endpoint](/docs/sui-graphql-endpoint).
-- On Testnet, which has no GraphQL endpoint, use **gRPC**.
+- Move performance-sensitive and streaming workloads to **gRPC** — backends, indexers, typed clients, low-latency lookups, transaction submission, streaming, and [filtered lists of transactions and events](/docs/sui-grpc-endpoint#filter-transactions-events-and-checkpoints).
+- Use **GraphQL** on Mainnet when you want related data in one request, or a list of objects of a type across all owners. GraphQL requires the [Growth plan](https://chainstack.com/pricing/) or higher. See [Sui GraphQL endpoint](/docs/sui-graphql-endpoint).
+- On Testnet, which has no GraphQL endpoint, use **gRPC** for everything, filtered lists included.
 
 ## Chainstack Sui endpoints
 
@@ -45,7 +45,7 @@ Testnet gRPC is `sui-testnet.core.chainstack.com:443`; Testnet has no GraphQL en
 
 ## Method mapping
 
-Sui's gRPC API is organized into services under `sui.rpc.v2`. Most read and write JSON-RPC methods map directly to a gRPC call. The query methods with no gRPC equivalent map to GraphQL on Mainnet. A few analytics methods come from Sui's indexer, and neither interface serves them. The tables below give the path for each common JSON-RPC method.
+Sui's gRPC API is organized into services under `sui.rpc.v2`. Most JSON-RPC methods, including the filtered queries, map to a gRPC call. On Mainnet, the filtered queries also map to GraphQL. A few analytics methods come from Sui's indexer, and neither interface serves them. The tables below give the path for each common JSON-RPC method.
 
 ### Maps to gRPC
 
@@ -54,21 +54,25 @@ Sui's gRPC API is organized into services under `sui.rpc.v2`. Most read and writ
 | `sui_getChainIdentifier` | `LedgerService/GetServiceInfo` (read `chainId`) |
 | `sui_getLatestCheckpointSequenceNumber` | `LedgerService/GetServiceInfo` (read `checkpointHeight`) |
 | `sui_getCheckpoint` | `LedgerService/GetCheckpoint` |
+| `sui_getCheckpoints` | `LedgerService/ListCheckpoints` |
 | `sui_getObject` | `LedgerService/GetObject` |
 | `sui_tryGetPastObject` | `LedgerService/GetObject` (set `version`) |
 | `sui_multiGetObjects` | `LedgerService/BatchGetObjects` |
 | `sui_getTransactionBlock` | `LedgerService/GetTransaction` |
 | `sui_multiGetTransactionBlocks` | `LedgerService/BatchGetTransactions` |
+| `suix_queryTransactionBlocks` | `LedgerService/ListTransactions` (`filter` by sender, affected address or object, or Move call) |
+| `suix_queryEvents` | `LedgerService/ListEvents` (`filter` by sender, emitting module, or event type) |
 | `suix_getLatestSuiSystemState` | `LedgerService/GetEpoch` (system state in read mask) |
 | `suix_getCommitteeInfo` | `LedgerService/GetEpoch` (committee in read mask) |
 | `sui_getProtocolConfig` | `LedgerService/GetEpoch` (protocol config in read mask) |
 | `suix_getBalance` | `StateService/GetBalance` |
 | `suix_getAllBalances` | `StateService/ListBalances` |
-| `suix_getCoins` | `StateService/ListOwnedObjects` (filter `type: 0x2::coin::Coin`) |
+| `suix_getCoins` | `StateService/ListOwnedObjects` (`object_type: 0x2::coin::Coin`) |
 | `suix_getCoinMetadata` | `StateService/GetCoinInfo` |
 | `suix_getTotalSupply` | `StateService/GetCoinInfo` |
 | `suix_getOwnedObjects` | `StateService/ListOwnedObjects` |
 | `suix_getDynamicFields` | `StateService/ListDynamicFields` |
+| `suix_getStakes` | `StateService/ListOwnedObjects` (`object_type: 0x3::staking_pool::StakedSui`, with `json` in the read mask) |
 | `suix_getStakesByIds` | `LedgerService/BatchGetObjects` (the stake object IDs, with `json` in the read mask) |
 | `sui_dryRunTransactionBlock` | `TransactionExecutionService/SimulateTransaction` |
 | `sui_devInspectTransactionBlock` | `TransactionExecutionService/SimulateTransaction` (`checksEnabled: false`) |
@@ -81,9 +85,11 @@ Sui's gRPC API is organized into services under `sui.rpc.v2`. Most read and writ
 | `suix_subscribeEvent` | `SubscriptionService/SubscribeEvents` (`filter` by sender, emitting module, or event type) |
 | `suix_subscribeTransaction` | `SubscriptionService/SubscribeTransactions` (`filter` by sender, affected address or object, or Move call) |
 
-### No gRPC equivalent — use GraphQL
+For request examples, page limits, and cursors for the `List` methods of `LedgerService`, see [Filter transactions, events, and checkpoints](/docs/sui-grpc-endpoint#filter-transactions-events-and-checkpoints).
 
-These methods have no gRPC equivalent. On Mainnet, use the GraphQL query in the table. Testnet has no GraphQL endpoint, so these queries are available on Mainnet only, on the Growth plan and higher.
+### Filtered queries on GraphQL
+
+On Mainnet, the filtered JSON-RPC queries also have a GraphQL equivalent, on the Growth plan and higher:
 
 | JSON-RPC method | GraphQL query |
 | --- | --- |
@@ -91,17 +97,17 @@ These methods have no gRPC equivalent. On Mainnet, use the GraphQL query in the 
 | `suix_queryEvents` | `events` with a `filter` |
 | `sui_getCheckpoints` | `checkpoints` |
 | `suix_getStakes` | `objects` on an `address`, filtered by type `0x3::staking_pool::StakedSui` |
-| `suix_getValidatorsApy` | No GraphQL field. Derive APY from each validator's staking pool exchange rates across epochs, or use a staking analytics provider |
 
-Filtered `transactions` and all `events` queries cover about the most recent 90 days, a shorter window than point lookups. See [How far back GraphQL history goes](/docs/sui-graphql-endpoint#how-far-back-graphql-history-goes).
+For the history each GraphQL query covers, see [How far back GraphQL history goes](/docs/sui-graphql-endpoint#how-far-back-graphql-history-goes).
 
 ### Indexer and analytics methods
 
-A few JSON-RPC methods return aggregated analytics that come from Sui's indexer layer, not from a full node. A full node — Sui's or Chainstack's — does not serve them over gRPC. Get the underlying data these ways:
+A few JSON-RPC methods return aggregated analytics that come from Sui's indexer layer, not from a full node. A full node does not serve them over gRPC. Get the underlying data these ways:
 
 | JSON-RPC method | What to use instead |
 | --- | --- |
-| `suix_getEpochs` | On Mainnet, list epochs with the GraphQL `epochs` query; epochs that started before the GraphQL history window return `null` fields. For the current epoch's validators, committee, and gas price, call `LedgerService/GetEpoch` (gRPC). |
+| `suix_getEpochs` | On Mainnet, list epochs with the GraphQL `epochs` query; epochs that started before the GraphQL history window return `null` fields. For one epoch's validators, committee, and gas price, call `LedgerService/GetEpoch` (gRPC), and set `epoch` to read a past epoch within the node's window. |
+| `suix_getValidatorsApy` | Derive APY from each validator's staking pool exchange rates across epochs, or use a staking analytics provider. |
 | `suix_getNetworkMetrics`, `suix_getAddressMetrics`, `suix_getMoveCallMetrics` | Network analytics (TPS, active addresses, popular calls). Derive them by indexing your Chainstack node's checkpoint stream (gRPC `SubscriptionService/SubscribeCheckpoints`) into your own store, or use a Sui analytics provider. Most applications do not need these. |
 
 <Note>
