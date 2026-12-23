@@ -7,8 +7,8 @@ description: "Test Solana programs in-process with LiteSVM — up to 100× faste
 * LiteSVM boots a Solana virtual machine inside your test process. No validator, no RPC, no gossip — just an in-memory bank you drive directly from Rust, TypeScript, or Python.
 * It is 10–100× faster than `solana-test-validator` for unit tests, and the author of `solana-bankrun` has explicitly deprecated bankrun in favor of it.
 * Anchor v1.0.0 (Apr 2026) ships LiteSVM as the default test backend from `anchor init`. The Solana Foundation's dev-skill document lists LiteSVM alongside Mollusk as the unit-testing default.
-* This guide walks through the canonical testing stack (LiteSVM → Mollusk → Surfpool), loading and invoking your own program from Rust and TypeScript, Anchor integration via `anchor-litesvm`, SPL token helpers, clock and feature-gate manipulation, and the pitfalls that will trip up anyone coming from `solana-program-test` or bankrun.
-* All code targets [LiteSVM/litesvm](https://github.com/LiteSVM/litesvm) v0.11.0, the [litesvm](https://www.npmjs.com/package/litesvm) npm package v1.0.0, [brimigs/anchor-litesvm](https://github.com/brimigs/anchor-litesvm) v0.4.0, and [kevinheavey/solders](https://github.com/kevinheavey/solders) v0.27.1 as of April 2026.
+* This guide walks through the canonical testing stack (LiteSVM → Mollusk → Surfpool), loading and invoking your own program from Rust and TypeScript, Anchor integration, SPL token helpers, clock and feature-gate manipulation, and the pitfalls that will trip up anyone coming from `solana-program-test` or bankrun.
+* All code targets the [litesvm](https://crates.io/crates/litesvm) crate 0.18.5, the [litesvm](https://www.npmjs.com/package/litesvm) npm package 1.6.5, and [solders](https://pypi.org/project/solders/) 0.29.0, current as of December 2026.
 
 ## Why LiteSVM
 
@@ -16,7 +16,7 @@ Running every test against `solana-test-validator` is slow. Each suite spins up 
 
 LiteSVM is the opposite: it constructs a minimal in-process `Bank` containing only the programs and accounts you need, exposes it through an ergonomic `LiteSVM` struct, and lets you send transactions and inspect state with no RPC round-trip. A typical unit test takes tens of milliseconds instead of tens of seconds.
 
-The tradeoff is that LiteSVM is not a validator. It does not replicate, it does not gossip, it does not model leader rotation, and its simulation of edge cases like compute-unit pricing, blockhash expiry, or sysvar rollover is opt-in. For end-to-end integration tests you still want [Surfpool](https://github.com/txtx/surfpool) or a real devnet fork. For unit tests — especially the tight loop where you are writing business logic and want fast feedback — LiteSVM is the current best practice.
+The tradeoff is that LiteSVM is not a validator. It does not replicate, it does not gossip, it does not model leader rotation, and its simulation of edge cases like compute-unit pricing, blockhash expiry, or sysvar rollover is opt-in. For end-to-end integration tests you still want [Surfpool](https://github.com/solana-foundation/surfpool) or a real devnet fork. For unit tests — especially the tight loop where you are writing business logic and want fast feedback — LiteSVM is the current best practice.
 
 ## Where LiteSVM fits
 
@@ -26,7 +26,7 @@ Solana's modern testing stack is a pyramid. Each tier trades fidelity for speed 
 |---|---|---|---|
 | Unit, single-instruction | [Mollusk](https://github.com/anza-xyz/mollusk) | In-process, single program, no bank state | Pure instruction logic, CU benchmarking, fixture-based regression |
 | Unit, multi-instruction | **LiteSVM** | In-process, full bank, sysvars, CPIs | End-to-end program flows, Anchor tests, token workflows |
-| Integration | [Surfpool](https://github.com/txtx/surfpool) | Local SVM with optional mainnet state fork | Cross-program state, realistic account layouts, RPC behavior |
+| Integration | [Surfpool](https://github.com/solana-foundation/surfpool) | Local SVM with optional mainnet state fork | Cross-program state, realistic account layouts, RPC behavior |
 | End-to-end | Devnet / mainnet | Real network | Final validation before release |
 
 Mollusk is Anza's own minimal harness. It focuses on benchmarking a single instruction in isolation and is a better fit than LiteSVM when you want tight CU guarantees on a single entrypoint. The two tools are complementary — Anchor 1.0 ships docs for both.
@@ -40,7 +40,7 @@ Under the hood, Surfpool uses LiteSVM as its execution engine. Understanding Lit
 | Incumbent | How LiteSVM compares |
 |---|---|
 | [`solana-test-validator`](https://docs.anza.xyz/developing/test-validator) | 10–100× faster, no process boundary, no port management. Use the validator when you need a real RPC server or cross-process integration. |
-| [`solana-program-test`](https://docs.rs/solana-program-test) | Same authors; LiteSVM is the modern successor for new projects. Supports all loaders including upgradeable v3/v4; faster; ergonomic API. `solana-program-test` is still maintained by Anza and works fine for existing test suites. |
+| [`solana-program-test`](https://docs.rs/solana-program-test) | LiteSVM is the usual choice for new projects: it is faster and has a simpler API. `solana-program-test` is still maintained by Anza and works fine for existing test suites. |
 | [`solana-bankrun`](https://github.com/kevinheavey/solana-bankrun) | **Deprecated by its own author** in favor of the `litesvm` npm package. |
 
 ## Install
@@ -65,12 +65,10 @@ pip install solders
 </CodeGroup>
 
 <Warning>
-**Agave 3.1 hard pin.** LiteSVM 0.11.0 pins `agave-feature-set = 3.1.0` and the rest of the `solana-*` crates to 3.x. If your project still depends on `solana-sdk` 1.x or 2.x, you cannot mix crate versions — upgrade the whole project first. Rust MSRV is 1.86.
+LiteSVM 0.18 needs Rust 1.97.1 or later and builds on the Agave 4.3 crates. Projects that still depend on `solana-sdk` 1.x or 2.x have to upgrade first.
 </Warning>
 
-<Warning>
-**No native Windows support.** LiteSVM does not ship Windows binaries ([issue #215](https://github.com/LiteSVM/litesvm/issues/215)). The only supported path today is Docker or WSL2.
-</Warning>
+LiteSVM has no native Windows build. On Windows, run it in WSL2 or Docker.
 
 ### Dependencies and pinning
 
@@ -78,33 +76,34 @@ LiteSVM does not re-export the `solana-*` crates its API uses, so your `Cargo.to
 
 ```toml
 [dev-dependencies]
-litesvm = "0.11"
-litesvm-token = "0.11"
-solana-account = "3.2"
-solana-address = "2.0"
+litesvm = "0.18.5"
+litesvm-token = "0.18.5"
+solana-account = "4.3"
+solana-address = "2.7"
+solana-instruction = "3.5"
 solana-keypair = "3.1"
-solana-message = "3.0"
+solana-message = "4.2"
+solana-native-token = "3.0"
 solana-signer = "3.0"
-solana-system-interface = { version = "2.0", features = ["bincode"] }
-solana-transaction = "3.0"
-# If using Anchor (anchor-litesvm requires solana-account 3.4+):
-anchor-lang = "1.0"
-anchor-spl = "1.0"
-anchor-litesvm = "0.4"
+solana-system-interface = { version = "3.2", features = ["bincode"] }
+solana-transaction = "4.1"
 ```
 
-Prefer caret-style constraints when everything resolves cleanly. If you hit drift — someone else's machine gets a different transitive version — lock the offending crate with `=` or a `Cargo.lock` committed to your repo.
+The `solana-*` crates are versioned separately, so their major versions differ. Commit your `Cargo.lock` so that every machine resolves the same set.
 
 <Warning>
 `solana-system-interface` gates the free functions like `transfer`, `create_account` behind the `bincode` feature. Enable it or you will get `no function named 'transfer'` errors.
 </Warning>
 
-Version drift between these crates is the most common source of compile errors — people keep asking [variations of the same question on Solana Stack Exchange](https://solana.stackexchange.com/questions/tagged/litesvm). If you hit `no method named resize on AccountInfo` or `VersionedTransaction: From<Transaction> not satisfied`, the fix is almost always:
+Mismatched versions of these crates are the usual cause of compile errors such as `VersionedTransaction: From<Transaction> not satisfied`: two versions of the same crate end up in the build. Run `cargo tree -d` to list the duplicates, then align your versions with the ones LiteSVM uses.
+
+For TypeScript, install the Kit packages that the examples import:
 
 ```bash
-cargo update solana-account-info --precise 2.3.0
-# or pin the offending crate with a `=` requirement above.
+npm install --save-dev litesvm @solana/kit @solana-program/system @solana-program/token
 ```
+
+The npm package needs Node.js 20.18 or later, and `solders` needs Python 3.10 or later.
 
 ## First test: transfer SOL
 
@@ -219,7 +218,7 @@ def test_transfers_sol():
 
 </CodeGroup>
 
-The default `LiteSVM::new()` already ships the System Program, SPL Token, and a handful of other core programs loaded, sysvars initialized, and the fee-payer airdrop pubkey funded. Everything else you add explicitly.
+The default `LiteSVM::new()` comes with the System Program, SPL Token, Token-2022, Associated Token Account, Memo, and Address Lookup Table programs loaded, the sysvars initialized, and the airdrop account funded. Everything else you add explicitly.
 
 ## Load and invoke your own program
 
@@ -229,14 +228,14 @@ Compile the program once, then point LiteSVM at the `.so`. Every test starts fro
 
 ```bash
 # In your program crate:
-cargo build-sbf --arch v0
+cargo build-sbf
 # Produces target/deploy/<program_name>.so
 ```
 
-The LiteSVM versions in this guide cannot load sBPFv3 programs, which recent Solana CLI releases build by default, so pass `--arch v0` for the test build. The LiteSVM crate loads sBPFv3 from version 0.15. Solana accepts only sBPFv3 for deployments, so build with `--arch v3` before you deploy. See [Rebuild your programs for sBPFv3](/docs/solana-sbpfv3-program-migration).
+Recent Solana CLI releases build sBPFv3 programs by default, the only format Solana accepts for deployments, and LiteSVM loads them as they are. You test the same file that you deploy. LiteSVM versions before 0.15 cannot load sBPFv3. See [Rebuild your programs for sBPFv3](/docs/solana-sbpfv3-program-migration).
 
 <Note>
-Even after Anchor 1.0 removed the Solana CLI requirement for `anchor test`, you still need the Agave toolchain (`cargo-build-sbf` or `cargo-build-bpf`) to compile programs. LiteSVM loads `.so` bytes — it does not compile them.
+Even after Anchor 1.0 removed the Solana CLI requirement for `anchor test`, you still need the Agave toolchain (`cargo-build-sbf`) to compile programs. LiteSVM loads `.so` bytes — it does not compile them.
 </Note>
 
 ### 2. Load and invoke
@@ -299,21 +298,64 @@ fn counter_increments() {
 ```typescript TypeScript
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LiteSVM } from "litesvm";
-import { address } from "@solana/kit";
+import { LiteSVM, TransactionMetadata } from "litesvm";
+import {
+  AccountRole,
+  address,
+  appendTransactionMessageInstruction,
+  createTransactionMessage,
+  generateKeyPairSigner,
+  lamports,
+  pipe,
+  setTransactionMessageFeePayerSigner,
+  signTransactionMessageWithSigners,
+} from "@solana/kit";
 
-test("counter increments", () => {
+test("counter increments", async () => {
   const svm = new LiteSVM();
   const programId = address("CounterProg11111111111111111111111111111111");
   svm.addProgramFromFile(programId, "target/deploy/counter.so");
 
-  // …build, sign, and send the increment instruction as in the first example.
+  const payer = await generateKeyPairSigner();
+  svm.airdrop(payer.address, lamports(1_000_000_000n));
+
+  // Your program would normally create this PDA; we short-circuit for brevity.
+  const counter = (await generateKeyPairSigner()).address;
+  svm.setAccount({
+    address: counter,
+    lamports: lamports(svm.minimumBalanceForRentExemption(4n)),
+    data: new Uint8Array(4),
+    programAddress: programId,
+    executable: false,
+    space: 4n,
+  });
+
+  const ix = {
+    programAddress: programId,
+    accounts: [{ address: counter, role: AccountRole.WRITABLE }],
+    data: new Uint8Array([0]), // Instruction discriminator for `increment`.
+  };
+  const tx = await pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(payer, m),
+    (m) => svm.setTransactionMessageLifetimeUsingLatestBlockhash(m),
+    (m) => appendTransactionMessageInstruction(ix, m),
+    (m) => signTransactionMessageWithSigners(m),
+  );
+  const res = svm.sendTransaction(tx);
+  assert.ok(res instanceof TransactionMetadata);
+
+  const after = svm.getAccount(counter);
+  assert.ok(after.exists);
+  assert.deepEqual([...after.data], [1, 0, 0, 0]);
 });
 ```
 
 </CodeGroup>
 
-`add_program_from_file` loads a BPF loader v2 program by default. If you need the upgradeable loader (loader v3) or loader v4, use `add_program_with_loader`.
+`add_program_from_file` registers the program under the upgradeable loader (loader v3), the loader that `solana program deploy` uses. For another loader, use `add_program_with_loader`.
+
+To test the deployment itself, use the [`litesvm-loader`](https://crates.io/crates/litesvm-loader) crate. Its `deploy_upgradeable_program` function sends the real loader transactions, and you can call the program right after it returns.
 
 ### Set accounts directly
 
@@ -343,16 +385,16 @@ When you need an actual token mint, program state, or any other on-chain account
 
 ```bash
 solana account \
-  -u https://solana-mainnet.core.chainstack.com/<YOUR-KEY> \
+  -u YOUR_CHAINSTACK_ENDPOINT \
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v \
   --output-file usdc-mint.bin
 ```
 
-The `.bin` file is the raw account data. Pack it into `solana_account::Account` and hand it to `svm.set_account`. You still need to supply `lamports` and `owner` — fetch those with `solana account <ADDR> --output json-compact` in the same call.
+The `.bin` file is the raw account data. Pack it into `solana_account::Account` and hand it to `svm.set_account`. You still need to supply `lamports` and `owner`. To get both, run `solana account` for the same address with `--output json-compact` instead of `--output-file`.
 
 **Option 2 — Fetch at test time via Chainstack RPC:**
 
-Use an async `RpcClient::get_account` in your test harness to pull the live state, then `set_account` it into the SVM. This is how [Surfpool's mainnet-fork mode](https://github.com/txtx/surfpool) operates under the hood. If you find yourself doing this often, prefer Surfpool — it is purpose-built for mainnet-backed testing.
+Use an async `RpcClient::get_account` in your test harness to pull the live state, then `set_account` it into the SVM. This is how [Surfpool's mainnet-fork mode](https://github.com/solana-foundation/surfpool) operates under the hood. If you find yourself doing this often, prefer Surfpool — it is purpose-built for mainnet-backed testing.
 
 Either way, do not fake mint data with `data: vec![5]` or similar placeholder bytes. Anchor will reject the account with `AccountNotInitialized (3012)`. Copy real bytes, or construct a proper `spl_token::state::Mint` and serialize it with `Pack::pack`.
 
@@ -365,8 +407,8 @@ import { LiteSVM } from "litesvm";
 
 const svm = new LiteSVM();
 
-// Jump ahead 1000 slots.
-svm.warpToSlot(1000n);
+// Jump ahead 1000 slots. A new VM does not start at slot 0.
+svm.warpToSlot(svm.getClock().slot + 1000n);
 
 // Set an arbitrary unix timestamp (useful for vesting, auctions, staking).
 const clock = svm.getClock();
@@ -374,11 +416,16 @@ clock.unixTimestamp = 1_735_689_600n; // 2025-01-01 UTC
 svm.setClock(clock);
 ```
 
-Rust has the same surface via `warp_to_slot` and `set_sysvar::<Clock>`. Python uses `svm.warp_to_slot(1000)` and `svm.set_sysvar(clock)`.
+Rust has the same functions: `warp_to_slot`, `get_sysvar::<Clock>`, and `set_sysvar::<Clock>`. In Python, use `svm.get_clock()`, `svm.set_clock(clock)`, and `svm.warp_to_slot(slot)`.
 
-<Warning>
-**Address Lookup Tables need recent slots.** If you create an ALT in a LiteSVM test, the ALT program rejects it with `"N is not a recent slot"` unless the slot is inside the recency window. Call `svm.warp_to_slot(n)` to advance past zero before creating the table, and `svm.expire_blockhash()` between groups of transactions to avoid `BlockhashNotFound` on reused hashes. See [Solana SE #22783](https://solana.stackexchange.com/questions/22783).
-</Warning>
+Two rules apply to the clock:
+
+- A new VM starts at a recent Mainnet slot, so always add to the current slot. `warp_to_slot(1000)` moves the clock back.
+- Slots and time are independent. Warping to a slot leaves `unix_timestamp` as it is, and `unix_timestamp` starts at 0, so set it yourself when your program reads it.
+
+To create an address lookup table in a new VM, pass the current slot. An earlier slot fails with `is not a recent slot` until you warp past it.
+
+LiteSVM rejects an identical transaction with `AlreadyProcessed`, as a validator does. To send the same instructions again, call `svm.expire_blockhash()` and sign with the new blockhash.
 
 ## SPL tokens
 
@@ -411,51 +458,150 @@ fn mints_and_transfers() {
 }
 ```
 
-For TypeScript there is no equivalent helper crate today. The canonical workaround is to build the `spl-token` instructions manually and send them via `svm.sendTransaction`. See [LiteSVM's SPL token docs](https://www.litesvm.com/docs/testing-with-spl-tokens) for the complete pattern.
+In TypeScript, build the instructions with `@solana-program/token` and send them in one transaction:
+
+```typescript
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { LiteSVM, TransactionMetadata } from "litesvm";
+import {
+  appendTransactionMessageInstructions,
+  createTransactionMessage,
+  generateKeyPairSigner,
+  lamports,
+  pipe,
+  setTransactionMessageFeePayerSigner,
+  signTransactionMessageWithSigners,
+} from "@solana/kit";
+import { getCreateAccountInstruction } from "@solana-program/system";
+import {
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+  getInitializeMint2Instruction,
+  getMintSize,
+  getMintToInstruction,
+  getTokenDecoder,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token";
+
+test("mints tokens", async () => {
+  const svm = new LiteSVM();
+  const payer = await generateKeyPairSigner();
+  const mint = await generateKeyPairSigner();
+  svm.airdrop(payer.address, lamports(10_000_000_000n));
+
+  const space = BigInt(getMintSize());
+  const [ata] = await findAssociatedTokenPda({
+    mint: mint.address,
+    owner: payer.address,
+    tokenProgram: TOKEN_PROGRAM_ADDRESS,
+  });
+
+  const instructions = [
+    getCreateAccountInstruction({
+      payer,
+      newAccount: mint,
+      lamports: lamports(svm.minimumBalanceForRentExemption(space)),
+      space,
+      programAddress: TOKEN_PROGRAM_ADDRESS,
+    }),
+    getInitializeMint2Instruction({
+      mint: mint.address,
+      decimals: 6,
+      mintAuthority: payer.address,
+    }),
+    getCreateAssociatedTokenIdempotentInstruction({
+      payer,
+      ata,
+      owner: payer.address,
+      mint: mint.address,
+    }),
+    getMintToInstruction({
+      mint: mint.address,
+      token: ata,
+      mintAuthority: payer,
+      amount: 1_000_000n,
+    }),
+  ];
+
+  const tx = await pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(payer, m),
+    (m) => svm.setTransactionMessageLifetimeUsingLatestBlockhash(m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) => signTransactionMessageWithSigners(m),
+  );
+  const res = svm.sendTransaction(tx);
+  assert.ok(res instanceof TransactionMetadata);
+
+  const account = svm.getAccount(ata);
+  assert.ok(account.exists);
+  assert.equal(getTokenDecoder().decode(account.data).amount, 1_000_000n);
+});
+```
 
 ## Anchor integration
 
-Anchor v1.0.0 (released 2026-04-02) made LiteSVM the default unit-test backend for `anchor init`. For idiomatic Anchor tests you have two options.
-
-### Option 1: raw `litesvm` + `anchor-lang::declare_program!`
-
-Hand-assemble instructions against an Anchor IDL. Verbose but dependency-free beyond LiteSVM itself.
-
-### Option 2: `anchor-litesvm` (recommended for most Anchor projects)
-
-[`anchor-litesvm`](https://github.com/brimigs/anchor-litesvm) wraps LiteSVM with Anchor-aware sugar: discriminator derivation, account-struct binding, event parsing, token helpers. The maintainer claims ~78% less boilerplate than raw LiteSVM for typical Anchor flows.
+`anchor init` generates a LiteSVM test at `programs/<program_name>/tests/test_initialize.rs`, and `anchor test` runs it. The test calls LiteSVM directly and builds each instruction from the types that Anchor generates for your program:
 
 ```rust
-use anchor_litesvm::{AnchorLiteSVM, AssertionHelpers, TestHelpers};
-
-anchor_lang::declare_program!(my_program);
+use {
+    anchor_lang::{
+        prelude::Pubkey,
+        solana_program::{instruction::Instruction, system_program},
+        AccountDeserialize, InstructionData, ToAccountMetas,
+    },
+    litesvm::LiteSVM,
+    solana_keypair::Keypair,
+    solana_message::{Message, VersionedMessage},
+    solana_signer::Signer,
+    solana_transaction::versioned::VersionedTransaction,
+};
 
 #[test]
-fn initialize_succeeds() {
-    let mut ctx = AnchorLiteSVM::build_with_program(
-        my_program::ID,
-        include_bytes!("../target/deploy/my_program.so"),
+fn initializes_counter() {
+    let program_id = my_counter::id();
+    let payer = Keypair::new();
+    let counter =
+        Pubkey::find_program_address(&[my_counter::constants::COUNTER_SEED], &program_id).0;
+
+    let mut svm = LiteSVM::new();
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_TARGET_TMPDIR"),
+        "/../deploy/my_counter.so"
+    ));
+    svm.add_program(program_id, bytes).unwrap();
+    svm.airdrop(&payer.pubkey(), 1_000_000_000).unwrap();
+
+    let ix = Instruction::new_with_bytes(
+        program_id,
+        &my_counter::instruction::Initialize {}.data(),
+        my_counter::accounts::Initialize {
+            payer: payer.pubkey(),
+            counter,
+            system_program: system_program::ID,
+        }
+        .to_account_metas(None),
     );
+    let msg =
+        Message::new_with_blockhash(&[ix], Some(&payer.pubkey()), &svm.latest_blockhash());
+    let tx = VersionedTransaction::try_new(VersionedMessage::Legacy(msg), &[&payer]).unwrap();
+    svm.send_transaction(tx).unwrap();
 
-    let user = ctx.svm.create_funded_account(10_000_000_000).unwrap();
-
-    let ix = ctx.program()
-        .accounts(my_program::client::accounts::Initialize {
-            user: user.pubkey(),
-            system_program: solana_system_interface::program::ID,
-        })
-        .args(my_program::client::args::Initialize { amount: 100 })
-        .instruction()
-        .unwrap();
-
-    ctx.execute_instruction(ix, &[&user])
-        .unwrap()
-        .assert_success();
+    let account = svm.get_account(&counter).unwrap();
+    let state = my_counter::state::Counter::try_deserialize(&mut &account.data[..]).unwrap();
+    assert_eq!(state.count, 0);
 }
 ```
 
+Anchor 1.2.2 pins LiteSVM 0.15 and Rust 1.89 in the projects it generates. That LiteSVM version loads the sBPFv3 programs that Anchor builds, so keep it unless you need something newer. To move to LiteSVM 0.18:
+
+1. Set `litesvm = "0.18.5"` in the program's `Cargo.toml`.
+2. Set `channel` in `rust-toolchain.toml` to 1.97.1 or later.
+3. Run `cargo update`. With the generated `Cargo.lock`, the build fails in `solana-loader-v3-interface`.
+
 <Note>
-`anchor-litesvm` is maintained by a single author and has a short release history (v0.4.0, published 2026-04-09). The API is stable against Anchor 1.0 + LiteSVM 0.11, but for long-running production test suites pin exact versions and watch the upstream for compatibility bumps.
+The `anchor-litesvm` crate 0.4.0 depends on LiteSVM 0.11, which cannot load sBPFv3 programs. Use the generated test style for programs built with current Anchor versions.
 </Note>
 
 ## Compute budget and CU benchmarking
@@ -477,15 +623,15 @@ let cb_ix = ComputeBudgetInstruction::set_compute_unit_limit(50_000);
 use litesvm::LiteSVM;
 use solana_compute_budget::compute_budget::ComputeBudget;
 
-// `new_with_defaults(simd_0268_active, simd_0339_active)` — false/false
-// matches current mainnet-beta. `Default::default()` is gated behind
-// `dev-context-only-utils` in `solana-compute-budget` and is not a
-// stable public API.
-let mut cb = ComputeBudget::new_with_defaults(false, false);
+// The argument is whether SIMD-0268 (deeper CPI nesting) is active.
+// It is not active on Mainnet.
+let mut cb = ComputeBudget::new_with_defaults(false);
 cb.compute_unit_limit = 50_000;
 
 let svm = LiteSVM::new().with_compute_budget(cb);
 ```
+
+The VM-level limit also applies to the transaction that `airdrop` sends, so a limit of a few hundred units makes the airdrop fail. The snippets need the `solana-compute-budget-interface` 3.1 and `solana-compute-budget` 4.3 crates.
 
 If a transaction exceeds the budget, `send_transaction` returns a `FailedTransactionMetadata` with the CU overrun in its logs. Pair this with snapshot-style assertions in CI to alert on CU growth the moment a change lands.
 
@@ -493,52 +639,48 @@ For pure single-instruction CU benchmarking, reach for [Mollusk](https://github.
 
 ## Feature gates
 
-LiteSVM 0.11 exposes the full Agave `FeatureSet`. Use it to test behavior against future runtime semantics before the feature gate activates on mainnet.
+A new VM runs with the features that are active on Mainnet at the time of the LiteSVM release. To test your program against a different set, activate or deactivate individual gates from the `agave-feature-set` 4.3 crate:
 
 ```rust
+use agave_feature_set::raise_cpi_nesting_limit_to_8;
 use litesvm::LiteSVM;
-use agave_feature_set::FeatureSet;
 
-// Start from all active features, then disable one you want to simulate a pre-activation env for.
-let mut features = FeatureSet::all_enabled();
-features.deactivate(&some_feature::id());
+let mut features = LiteSVM::mainnet_feature_set();
+// Turn on a feature that is not active on Mainnet yet.
+features.activate(&raise_cpi_nesting_limit_to_8::id(), 0);
 
 let svm = LiteSVM::new().with_feature_set(features);
 ```
 
-This is particularly useful for validating behavior during the activation window of a SIMD that is live on one cluster but not yet on another.
+To turn off a feature that is already active, call `features.deactivate(&feature::id())`. For every feature that Agave knows, use `FeatureSet::all_enabled()`.
 
 ## Custom syscalls
 
-LiteSVM 0.11 lets you register your own syscalls. This is niche but invaluable when testing programs that link against syscalls you want to stub or intercept.
+You can register your own syscalls, for example to stub or intercept a syscall that your program links against. Register them before the VM loads any program, which means building the VM step by step from `LiteSVM::default()` instead of `LiteSVM::new()`:
 
 ```rust
-use litesvm::LiteSVM;
-
-let svm = LiteSVM::new().with_custom_syscall(/* name */, /* function pointer */);
+let svm = LiteSVM::default()
+    .with_feature_set(LiteSVM::mainnet_feature_set())
+    .with_builtins()
+    .with_custom_syscall("sol_burn_cus", SyscallBurnCus::register)
+    .with_lamports(1_000_000_000_000_000)
+    .with_sysvars()
+    .with_default_programs()
+    .with_sigverify(true)
+    .with_blockhash_check(true);
 ```
 
-See [`tests/custom_syscall.rs`](https://github.com/LiteSVM/litesvm/blob/v0.11.0/crates/litesvm/tests/custom_syscall.rs) in the LiteSVM repo for the signature and a worked example.
+`SyscallBurnCus` is a syscall that you define with the `declare_builtin_function!` macro. See the [custom syscall test](https://github.com/LiteSVM/litesvm/blob/v0.18.5/crates/litesvm/tests/custom_syscall.rs) in the LiteSVM repository for the full definition.
 
 ## Pitfalls
 
-Most of these come straight from the LiteSVM issue tracker and community channels — they trip up almost everyone coming from `solana-test-validator`.
-
-### Agave 3.1 lock
-
-LiteSVM 0.11 pins `agave-feature-set = 3.1.0` and all `solana-*` crates to 3.x. A project that still depends on `solana-sdk` 1.x or 2.x will hit transitive-version conflicts the moment you add LiteSVM. Upgrade the whole dependency tree to Solana 3.x first, or stay on an older LiteSVM — [0.7.1](https://github.com/LiteSVM/litesvm/releases/tag/v0.7.1) is the last release before the Solana 3.0 bump ([0.8.0 #223](https://github.com/LiteSVM/litesvm/pull/223)).
-
 ### `@solana/spl-token` does not work
 
-The high-level helpers (`createMint`, `createAssociatedTokenAccount`, …) in `@solana/spl-token` assume a real RPC. They will not work against LiteSVM. Build the SPL-token instructions by hand and send them via `svm.sendTransaction`, or use the Rust `litesvm-token` crate.
+The high-level helpers (`createMint`, `createAssociatedTokenAccount`, …) in `@solana/spl-token` assume a real RPC. They will not work against LiteSVM. Build the instructions with `@solana-program/token` and send them with `svm.sendTransaction`, or use the Rust `litesvm-token` crate.
 
-### BPF upgradeable loader auto-load
+### Python bindings differ from Rust and JavaScript
 
-Programs deployed via the upgradeable loader (BPF v3) are not always re-registered for subsequent transactions — see [issue #240](https://github.com/LiteSVM/litesvm/issues/240) and [issue #263](https://github.com/LiteSVM/litesvm/issues/263). Until this is resolved, prefer `add_program_from_file` (loader v2) for tests unless you specifically need loader v3/v4 semantics.
-
-### Python bindings lag Rust and JS
-
-`solders` 0.27.1 — the PyPI package that ships the Python LiteSVM bindings — was released 2025-11-15. The Rust crate has since shipped feature-gate accounts, custom syscalls, and p-token binary loading in 0.10 and 0.11. Python callers do not have those features yet. For Python-primary projects, pin `solders` explicitly and budget for a version lag.
+`solders` follows its own release schedule, so its defaults can be older than those of the Rust crate and the npm package. Version 0.29.0 starts at an earlier slot and uses an earlier Mainnet feature set. It has no custom syscalls. Check the behavior you depend on, and pin `solders` in your requirements.
 
 ### No standalone `litesvm` on PyPI
 
@@ -570,13 +712,14 @@ Manual borsh against `&data[..]` (without the 8-byte skip) is the most common ca
 
 ### Error visibility
 
-By default, a failed transaction gives you `FailedTransactionMetadata` but no logs. Pull them explicitly.
+A failed transaction returns `FailedTransactionMetadata`, which holds the error and the program logs.
 
 <CodeGroup>
 
 ```rust Rust
-if let Err(meta) = svm.send_transaction(tx) {
-    for log in &meta.meta.logs {
+if let Err(failed) = svm.send_transaction(tx) {
+    eprintln!("{:?}", failed.err);
+    for log in &failed.meta.logs {
         eprintln!("{}", log);
     }
 }
@@ -586,39 +729,37 @@ if let Err(meta) = svm.send_transaction(tx) {
 const res = svm.sendTransaction(tx);
 if (res instanceof FailedTransactionMetadata) {
   console.error(res.err());
-  console.error(res.meta()?.logs);
+  console.error(res.meta().logs());
 }
+```
+
+```python Python
+res = svm.send_transaction(tx)
+if isinstance(res, FailedTransactionMetadata):
+    print(res.err())
+    print(res.meta().logs())
 ```
 
 </CodeGroup>
 
-`svm.getTransaction(signature)` returns `null` by default in LiteSVM — transaction history storage is opt-in via `.with_transaction_history(capacity)`.
+LiteSVM also keeps recent transactions, so `svm.getTransaction(signature)` returns the result of an earlier one, failed or not. To change how many it keeps, use `with_transaction_history(capacity)`. A capacity of 0 turns the history off, and with it the check for duplicate transactions.
 
-### Precompile syscalls require a feature flag
+### Precompiles require a feature flag
 
-Tests that exercise `secp256k1`, `secp256r1`, or `ed25519` precompiles need both the `precompiles` crate feature and the `agave-precompiles` dev-dep. Without them the precompile verifier silently fails.
+Rust tests that use the `secp256k1`, `secp256r1`, or `ed25519` precompiles need the `precompiles` feature of the `litesvm` crate. Without it, the transaction fails with `ProgramAccountNotFound`.
 
 ```toml
 [dev-dependencies]
-litesvm = { version = "=0.11.0", features = ["precompiles"] }
-agave-precompiles = "3.1"
+litesvm = { version = "0.18.5", features = ["precompiles"] }
 ```
-
-### gRPC vs RPC simulation divergence
-
-[Issue #317](https://github.com/LiteSVM/litesvm/issues/317), filed 2026-04-03 and still open, reports divergence in simulation output between gRPC and RPC paths. If you rely on simulation results for pre-flight logic, cross-check against a real validator before shipping to production.
-
-### No Windows binaries
-
-[Issue #215](https://github.com/LiteSVM/litesvm/issues/215) has been open since September 2025. Docker or WSL2 is the only path on Windows. Teams with mixed-OS developer machines should set this expectation up front.
 
 ## When not to use LiteSVM
 
 Reach for a different tool if any of these apply:
 
 - You need to test network effects, leader rotation, or gossip behavior. Use a real local cluster.
-- You need mainnet state or cross-program interactions with deployed programs you do not control. Use [Surfpool](https://github.com/txtx/surfpool) with its mainnet-fork mode.
-- You are running a Windows-only build environment and cannot use Docker. Stick with `solana-test-validator` until LiteSVM ships Windows binaries.
+- You need mainnet state or cross-program interactions with deployed programs you do not control. Use [Surfpool](https://github.com/solana-foundation/surfpool) with its mainnet-fork mode.
+- You are running a Windows-only build environment and cannot use Docker. Use Surfpool or a Devnet deployment instead.
 - You want CU-accurate benchmarking of a single instruction. Use [Mollusk](https://github.com/anza-xyz/mollusk) — LiteSVM's compute budget is good enough for regression detection but Mollusk is purpose-built for the measurement itself.
 
 ## See also
@@ -629,16 +770,12 @@ Reach for a different tool if any of these apply:
 - [LiteSVM reference docs (Rust)](https://docs.rs/litesvm/latest/litesvm/).
 - [LiteSVM TypeScript docs](https://litesvm.github.io/litesvm/).
 - [solders LiteSVM tutorial (Python)](https://kevinheavey.github.io/solders/tutorials/litesvm.html).
-- [anchor-litesvm on crates.io](https://crates.io/crates/anchor-litesvm).
 - [Mollusk](https://github.com/anza-xyz/mollusk) — Anza's single-instruction harness.
-- [Surfpool](https://github.com/txtx/surfpool) — integration-tier SVM with mainnet-fork support.
+- [Surfpool](https://github.com/solana-foundation/surfpool) — integration-tier SVM with mainnet-fork support.
 
 ## Reference repos
 
-These are the source repositories we worked against while writing this guide. They stay closer to reality than docs — check them first when something here looks off.
-
 - [LiteSVM/litesvm](https://github.com/LiteSVM/litesvm) — test-harness source and the reference for the API surface, error paths, and feature-gate behavior
-- [brimigs/anchor-litesvm](https://github.com/brimigs/anchor-litesvm) — Anchor ↔ LiteSVM bridge used in the Rust examples
 - [anza-xyz/mollusk](https://github.com/anza-xyz/mollusk) — alternative lightweight runtime evaluated and cited for contrast
 - [kevinheavey/solders](https://github.com/kevinheavey/solders) — Python bindings used by the LiteSVM Python harness
 - [kevinheavey/solana-bankrun](https://github.com/kevinheavey/solana-bankrun) — predecessor test runtime; useful for understanding migration paths
