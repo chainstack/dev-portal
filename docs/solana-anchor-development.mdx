@@ -7,17 +7,18 @@ description: "Build, test, and deploy Solana programs with Anchor — project sc
 * [Anchor](https://www.anchor-lang.com/) is the standard framework for building Solana programs. It handles account validation, serialization, and security checks through Rust macros.
 * `anchor init` scaffolds a full workspace: program source, tests, deployment config, and TypeScript types.
 * The `#[program]` macro defines instructions, `#[derive(Accounts)]` defines account validation, and `#[account]` defines on-chain state.
-* Anchor 1.0.0 (April 2026) ships breaking changes: `@anchor-lang/core` replaces `@coral-xyz/anchor`, Surfpool replaces solana-test-validator, and LiteSVM is the default test template.
+* Use Anchor 1.2.2 or later. It builds sBPFv3, the only bytecode format Solana accepts for deployments, and follows the account memory rules that Solana has enforced since November 2026.
+* Anchor 1.0 renamed the TypeScript package from `@coral-xyz/anchor` to `@anchor-lang/core`, made LiteSVM the default test template, and made Surfpool the default local validator.
 
 ## Prerequisites
 
-Install the following before starting. The guide targets Anchor 1.0.0.
+Install the following before starting. The guide targets Anchor 1.2.2.
 
 | Tool | Version | Install |
 |------|---------|---------|
 | Rust | 1.89.0+ | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
-| Solana CLI | 3.1.10+ | `sh -c "\$(curl -sSfL https://release.anza.xyz/v3.1.10/install)"` |
-| Anchor CLI | 1.0.0 | `cargo install avm --git https://github.com/solana-foundation/anchor --locked && avm install 1.0.0 && avm use 1.0.0` |
+| Solana CLI | 4.3.0+ | `sh -c "\$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"` |
+| Anchor CLI | 1.2.2 | `cargo install avm --git https://github.com/otter-sec/anchor --tag v1.2.2 --locked && avm install 1.2.2 && avm use 1.2.2` |
 | Node.js | 22+ | [nodejs.org](https://nodejs.org/) |
 | Yarn | 1.22+ | `npm install -g yarn` |
 | Surfpool | 1.1.2+ | [Installation instructions](https://github.com/solana-foundation/surfpool?tab=readme-ov-file#installation) |
@@ -25,18 +26,18 @@ Install the following before starting. The guide targets Anchor 1.0.0.
 Verify your setup:
 
 ```shell
-anchor --version    # anchor-cli 1.0.0
-solana --version    # solana-cli 3.1.x
+anchor --version    # anchor-cli 1.2.2
+solana --version    # solana-cli 4.4.2
 rustc --version     # rustc 1.89.0+
 surfpool --version  # surfpool 1.1.2+
 ```
 
 <Warning>
-Anchor 1.0.0 uses Surfpool instead of solana-test-validator for `anchor test`. If Surfpool is not installed, `anchor test` will fail with a connection error. If you cannot install Surfpool, use `anchor test --validator legacy` to fall back to solana-test-validator.
+`anchor test` starts Surfpool for TypeScript tests. If you cannot install Surfpool, use `anchor test --validator legacy` to run the tests on solana-test-validator.
 </Warning>
 
 <Note>
-Anchor 1.0.0 no longer requires the Solana CLI to be on your PATH for most commands. The `anchor` CLI ships native implementations of `balance`, `airdrop`, `address`, and `deploy`. You still need the Solana CLI for operations like `solana-keygen` and `solana program close`.
+If a project needs a Solana CLI version that you do not have, `avm` downloads it the first time you run `anchor` in the project. You still need the Solana CLI on your PATH for commands like `solana-keygen` and `solana program close`.
 </Note>
 
 ## Creating a project
@@ -60,7 +61,7 @@ The modular template (default) is recommended for production programs. It scales
 
 ### Test templates
 
-Anchor 1.0.0 generates a LiteSVM Rust test by default. You can pick a different template:
+Anchor generates a LiteSVM Rust test by default. You can pick a different template:
 
 ```shell
 anchor init my-counter --test-template mocha    # TypeScript with Mocha
@@ -81,20 +82,23 @@ my-counter/
 │       │   ├── error.rs            # Custom error codes
 │       │   ├── instructions.rs     # Re-exports instruction modules
 │       │   ├── instructions/
+│       │   │   ├── increment.rs    # Instruction handler
 │       │   │   └── initialize.rs   # Instruction handler
 │       │   └── state.rs            # Account state definitions
+│       ├── tests/
+│       │   └── test_initialize.rs  # LiteSVM test
 │       └── Cargo.toml
-├── tests/
-│   └── my-counter.ts               # Test file (or src/ for Rust tests)
-├── target/
-│   ├── deploy/                      # Compiled .so and keypair
-│   ├── idl/                         # Generated IDL JSON
-│   └── types/                       # Generated TypeScript types
-├── Anchor.toml                      # Workspace configuration
-├── Cargo.toml                       # Rust workspace manifest
-├── rust-toolchain.toml              # Rust MSRV pinning
-└── package.json
+├── target/                         # Filled in by anchor build
+│   ├── deploy/                     # Compiled .so and keypair
+│   ├── idl/                        # Generated IDL JSON
+│   └── types/                      # Generated TypeScript types
+├── Anchor.toml                     # Workspace configuration
+├── Cargo.toml                      # Rust workspace manifest
+├── rust-toolchain.toml             # Rust MSRV pinning
+└── security.json                   # Security contact template
 ```
+
+With `--test-template mocha`, the test is `tests/my-counter.ts` at the workspace root instead, and the workspace also has `package.json`, `tsconfig.json`, and `migrations/`.
 
 Key directories:
 
@@ -105,7 +109,7 @@ Key directories:
 
 ### Anchor.toml
 
-The workspace configuration file controls which cluster you deploy to, which wallet signs transactions, and what scripts run during testing:
+The workspace configuration file controls which cluster you deploy to, which wallet signs transactions, and what scripts run during testing. A project created with `--test-template mocha` has this configuration:
 
 ```toml
 [toolchain]
@@ -128,22 +132,31 @@ test = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 \"tests/**/*.ts\""
 [hooks]
 ```
 
+The default LiteSVM template sets `test = "cargo test"` and `skip_local_validator = true` instead, because its tests run in-process.
+
 You can optionally pin versions in the `[toolchain]` section:
 
 ```toml
 [toolchain]
-anchor_version = "1.0.0"
-solana_version = "3.1.10"
+anchor_version = "1.2.2"
+solana_version = "4.4.2"
 package_manager = "yarn"
 ```
 
 <Note>
-The `[registry]` section has been removed in Anchor 1.0.0. If you see it in older examples, delete it.
+Anchor 1.0 removed the `[registry]` section. If you see it in older examples, delete it.
 </Note>
 
 ## Program anatomy
 
-An Anchor program is built around four macros. Here is a complete counter program that demonstrates all of them:
+An Anchor program is built around four macros. The counter program in this section demonstrates all of them. To build and test it, create a single-file project with a TypeScript test:
+
+```shell
+anchor init my-counter --template single --test-template mocha
+cd my-counter
+```
+
+Replace the contents of `programs/my-counter/src/lib.rs` with the program, then run `anchor keys sync` to write your program ID into it:
 
 ```rust
 use anchor_lang::prelude::*;
@@ -229,7 +242,7 @@ anchor keys sync
 ```
 
 <Warning>
-Anchor 1.0.0 checks that the `declare_id!` value matches the keypair file during `anchor build`. A mismatch produces a compile error. Use `anchor build --ignore-keys` to skip this check if needed.
+`anchor build` only warns when `declare_id!` does not match the keypair file. The program still builds, and then every instruction fails with `DeclaredProgramIdMismatch`. Run `anchor keys sync` and rebuild.
 </Warning>
 
 ### #[program]
@@ -330,7 +343,7 @@ Use `init_if_needed` to create only if the account does not already exist. This 
 
 ```toml
 [dependencies]
-anchor-lang = { version = "1.0.0", features = ["init-if-needed"] }
+anchor-lang = { version = "1.2.2", features = ["init-if-needed"] }
 ```
 
 ### PDA constraints
@@ -382,10 +395,12 @@ Resize an existing account:
     mut,
     realloc = 8 + NewLayout::INIT_SPACE,
     realloc::payer = authority,
-    realloc::zero = false,
+    realloc::zero = true,
 )]
 pub data_account: Account<'info, NewLayout>,
 ```
+
+`realloc::zero` is a required argument, but its value has no effect in Anchor 1.x. The bytes that `realloc` adds are always zero.
 
 ### SPL token constraints
 
@@ -432,7 +447,7 @@ pub struct CreatePost<'info> {
 ```
 
 <Warning>
-In Anchor 1.0.0, the compiler enforces that `#[instruction(...)]` argument types and order match the handler signature. Mismatches that were previously silent now produce errors.
+The `#[instruction(...)]` argument types and order must match the handler signature. A mismatch is a compile error in Anchor 1.0 and later.
 </Warning>
 
 ## Space calculation
@@ -503,9 +518,11 @@ anchor build
 
 This produces three outputs:
 
-1. **Program binary** — `target/deploy/my_counter.so` — the compiled BPF bytecode.
+1. **Program binary** — `target/deploy/my_counter.so` — the compiled sBPF bytecode.
 2. **IDL file** — `target/idl/my_counter.json` — a JSON description of your program's instructions, accounts, and types.
 3. **TypeScript types** — `target/types/my_counter.ts` — type definitions generated from the IDL.
+
+Anchor 1.2.0 and later build sBPFv3 programs. Solana rejects deployments and upgrades in older formats, so a program built with an earlier Anchor version needs a rebuild before its next upgrade. See [Rebuild your programs for sBPFv3](/docs/solana-sbpfv3-program-migration).
 
 ### IDL structure
 
@@ -524,7 +541,16 @@ The IDL maps your Rust program to a format that clients can consume:
       "name": "initialize",
       "discriminator": [175, 175, 109, 31, 13, 152, 155, 237],
       "accounts": [
-        { "name": "counter", "writable": true, "pda": { ... } },
+        {
+          "name": "counter",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              { "kind": "const", "value": [99, 111, 117, 110, 116, 101, 114] },
+              { "kind": "account", "path": "authority" }
+            ]
+          }
+        },
         { "name": "authority", "writable": true, "signer": true },
         { "name": "system_program", "address": "11111111111111111111111111111111" }
       ],
@@ -532,17 +558,26 @@ The IDL maps your Rust program to a format that clients can consume:
     }
   ],
   "accounts": [
-    { "name": "Counter", "discriminator": [255, 176, 4, 245, ...] }
+    { "name": "Counter", "discriminator": [255, 176, 4, 245, 188, 253, 124, 25] }
   ],
   "types": [
-    { "name": "Counter", "type": { "kind": "struct", "fields": [...] } }
+    {
+      "name": "Counter",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          { "name": "count", "type": "u64" },
+          { "name": "authority", "type": "pubkey" }
+        ]
+      }
+    }
   ]
 }
 ```
 
 ### On-chain IDL via Program Metadata Program
 
-Anchor 1.0.0 replaces the legacy IDL storage mechanism with the [Program Metadata Program (PMP)](https://github.com/solana-foundation/anchor/pull/3798). When you run `anchor program deploy`, the IDL is uploaded automatically. To skip the upload:
+Anchor stores the on-chain IDL through the [Program Metadata Program (PMP)](https://github.com/otter-sec/anchor/pull/3798). When you run `anchor program deploy`, the IDL is uploaded automatically. To skip the upload:
 
 ```shell
 anchor program deploy --no-idl
@@ -550,7 +585,7 @@ anchor program deploy --no-idl
 
 ## Testing
 
-Anchor 1.0.0 defaults to LiteSVM for Rust-based testing. LiteSVM runs an in-process Solana VM—faster startup and teardown than `solana-test-validator`.
+Anchor defaults to LiteSVM for Rust-based testing. LiteSVM runs an in-process Solana VM—faster startup and teardown than `solana-test-validator`.
 
 ### TypeScript tests
 
@@ -610,18 +645,18 @@ describe("my-counter", () => {
 ```
 
 <Warning>
-Anchor 1.0.0 renamed the TypeScript package from `@coral-xyz/anchor` to `@anchor-lang/core`. All existing tutorials and Stack Overflow answers that show `@coral-xyz/anchor` need the import updated.
+Anchor 1.0 renamed the TypeScript package from `@coral-xyz/anchor` to `@anchor-lang/core`. All existing tutorials and Stack Overflow answers that show `@coral-xyz/anchor` need the import updated.
 </Warning>
 
 ### Running tests
 
-Anchor 1.0.0 uses Surfpool as the default local validator for `anchor test`:
+Run the test suite:
 
 ```shell
 anchor test
 ```
 
-This starts Surfpool, builds and deploys your program, runs the test suite, and shuts down the validator.
+In a project with TypeScript tests, `anchor test` builds your program, starts Surfpool, deploys the program to it, runs the tests, and shuts Surfpool down. In a project with LiteSVM tests, it builds the program and runs `cargo test` without a validator.
 
 To use the legacy solana-test-validator instead:
 
@@ -647,16 +682,6 @@ solana-test-validator
 anchor program deploy
 ```
 
-<Tip>
-If `anchor program deploy` fails with a 503 error on `get_recommended_micro_lamport_fee`, pass a manual compute unit price:
-
-```shell
-anchor program deploy --with-compute-unit-price 1
-```
-
-This is a [known issue](https://github.com/solana-foundation/anchor/issues/4255) that affects some local RPC configurations.
-</Tip>
-
 ### Deploying to devnet
 
 1. Set your cluster to devnet in `Anchor.toml`:
@@ -670,8 +695,10 @@ wallet = "~/.config/solana/id.json"
 2. Fund your wallet:
 
 ```shell
-solana airdrop 5 --url devnet
+solana airdrop 2 --url devnet
 ```
+
+If the airdrop fails because of the rate limit, use the [Chainstack Solana faucet](https://faucet.chainstack.com/solana-devnet-faucet).
 
 3. Build and deploy:
 
@@ -681,7 +708,7 @@ anchor program deploy
 ```
 
 <Note>
-`anchor program deploy` in 1.0.0 automatically uploads the IDL to the on-chain Program Metadata Program. The IDL becomes fetchable by any client using `Program.fetchIdl`.
+`anchor program deploy` automatically uploads the IDL to the on-chain Program Metadata Program. The IDL becomes fetchable by any client using `Program.fetchIdl`.
 </Note>
 
 ### Deploying to mainnet with Chainstack
@@ -692,7 +719,7 @@ anchor program deploy
 
 ```toml
 [provider]
-cluster = "https://solana-mainnet.core.chainstack.com/YOUR_CHAINSTACK_KEY"
+cluster = "YOUR_CHAINSTACK_ENDPOINT"
 wallet = "~/.config/solana/id.json"
 ```
 
@@ -724,7 +751,7 @@ import { Connection, PublicKey, Keypair } from "@solana/web3.js";
 import { MyCounter } from "../target/types/my_counter";
 import idl from "../target/idl/my_counter.json";
 
-const CHAINSTACK_ENDPOINT = "CHAINSTACK_NODE_URL";
+const CHAINSTACK_ENDPOINT = "YOUR_CHAINSTACK_ENDPOINT";
 const connection = new Connection(CHAINSTACK_ENDPOINT, "confirmed");
 
 // Load your wallet keypair from a JSON file (must be funded)
@@ -739,6 +766,8 @@ const provider = new anchor.AnchorProvider(connection, wallet, {
 
 const program = new Program<MyCounter>(idl as MyCounter, provider);
 ```
+
+To import the IDL file, set `"resolveJsonModule": true` in the `compilerOptions` of your `tsconfig.json`.
 
 <Note>
 The `anchor.workspace` object is only available inside `anchor test`. For standalone scripts and frontend code, load the IDL JSON file directly and instantiate the program with `new Program(idl, provider)`.
@@ -822,18 +851,24 @@ program.removeEventListener(listener);
 
 ## Common gotchas
 
+### ExternalAccountDataModified after a CPI changes an account's owner
+
+Solana [changed how programs access account data](https://solana.com/upgrades/direct-mapping) in November 2026. A program that writes to an account it does not own fails, even when the write leaves the data unchanged.
+
+Before Anchor 1.2.2, a handler that gives an `Account<'info, T>` to another program through a CPI hits this rule, because Anchor writes the account back when the instruction ends. The instruction fails with `ExternalAccountDataModified`. Set `anchor-lang` to 1.2.2 or later, rebuild, and upgrade the program.
+
 ### CpiContext takes Pubkey, not AccountInfo
 
-Anchor 1.0.0 removed the redundant `AccountInfo` copy from `CpiContext`. If you are adapting pre-1.0 code:
+Anchor 1.0 removed the redundant `AccountInfo` copy from `CpiContext`. If you are adapting pre-1.0 code:
 
 ```rust
-// Pre-1.0 (broken in 1.0.0)
+// Before Anchor 1.0
 CpiContext::new(
     ctx.accounts.token_program.to_account_info(),
     Transfer { ... }
 )
 
-// Anchor 1.0.0
+// Anchor 1.0 and later
 CpiContext::new(
     ctx.accounts.token_program.key(),
     Transfer { ... }
@@ -881,7 +916,7 @@ Every `init` constraint needs 8 extra bytes for the discriminator:
 
 ### Error codes are limited to one block
 
-Anchor 1.0.0 restricts `#[error_code]` to a single definition per program. If you have multiple error blocks, consolidate them:
+A program can have only one `#[error_code]` definition. A second one makes `anchor build` fail when it generates the IDL. If you have multiple error blocks, consolidate them:
 
 ```rust
 #[error_code]
@@ -897,7 +932,7 @@ pub enum ErrorCode {
 
 ### Surfpool vs solana-test-validator
 
-`anchor test` now uses Surfpool by default. If you encounter compatibility issues:
+`anchor test` uses Surfpool by default. If you encounter compatibility issues:
 
 ```shell
 # Fall back to the legacy validator
@@ -908,8 +943,6 @@ Surfpool is faster but less feature-complete than `solana-test-validator`. Use t
 
 ## Reference repos
 
-These are the source repositories we worked against while writing this guide. They stay closer to reality than docs — check them first when something here looks off.
-
-- [solana-foundation/anchor](https://github.com/solana-foundation/anchor) — Anchor 1.0 source and the reference for macros and for `anchor build`, `anchor keys sync`, and `anchor deploy` behavior
-- [solana-foundation/solana-bootcamp-2026](https://github.com/solana-foundation/solana-bootcamp-2026) — bootcamp's Anchor projects used as a correctness reference
+- [otter-sec/anchor](https://github.com/otter-sec/anchor) — Anchor source and the reference for macros and for `anchor build`, `anchor keys sync`, and `anchor deploy` behavior
+- [solana-foundation/solana-bootcamp-2026](https://github.com/solana-foundation/solana-bootcamp-2026) — example Anchor projects from the Solana bootcamp
 - [txtx/surfpool](https://github.com/txtx/surfpool) — local validator used in the Anchor mainnet-fork workflow
