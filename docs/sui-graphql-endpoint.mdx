@@ -171,27 +171,28 @@ Lists are cursor-paginated. Page forward with `first` and `after`, or backward w
 
 ## How far back GraphQL history goes
 
-GraphQL history depends on the query type. Each kind of query reads from its own window, and the node reports every window through `serviceConfig.availableRange`:
+Transaction, event, checkpoint, and past object version queries, filtered or not, reach back to the oldest checkpoint the node holds. On Mainnet, that is currently checkpoint 237,661,232, from January 23, 2026. Other queries read from their own window:
 
 | Query type | Window |
 | --- | --- |
-| Point lookups and unfiltered lists — `checkpoint`, `transaction`, `object`, `objectVersions`, and `checkpoints` or `transactions` without a filter | Starts at the node's retention floor and grows as the chain grows |
-| Filtered transactions — any `filter` field on `transactions`, and `transactions` on an address — and all `events` | Rolling window of up to the most recent 90 days |
+| `transactions`, `events`, `checkpoints`, and `objectVersions`, with or without a `filter`, `transactions` on an `address`, and lookups of a past `transaction`, `checkpoint`, or `object` | From the oldest checkpoint the node holds to the latest |
 | Live `balances` and owned `objects` | Current state, plus a short window of recent checkpoints for `atCheckpoint` reads |
 | Move `packages` | Every package since genesis |
 
-Query `availableRange` for the current window of a specific query and filter. `first` is the oldest checkpoint the query can reach:
+You don't need to set `afterCheckpoint` to stay inside the window: a list without a lower bound starts at the oldest checkpoint available.
+
+Query `serviceConfig.availableRange` for the current window of a list and filter. `first` is the oldest checkpoint the query can reach:
 
 ```graphql
 {
   serviceConfig {
-    events: availableRange(type: "Query", field: "events") {
-      first { sequenceNumber timestamp }
-    }
     transactions: availableRange(type: "Query", field: "transactions") {
       first { sequenceNumber timestamp }
     }
-    transactionsByAddress: availableRange(type: "Query", field: "transactions", filters: ["affectedAddress"]) {
+    events: availableRange(type: "Query", field: "events", filters: ["type"]) {
+      first { sequenceNumber timestamp }
+    }
+    liveObjects: availableRange(type: "Query", field: "objects") {
       first { sequenceNumber timestamp }
     }
   }
@@ -202,23 +203,29 @@ Query `availableRange` for the current window of a specific query and filter. `f
 {
   "data": {
     "serviceConfig": {
-      "events": {
-        "first": { "sequenceNumber": 294775703, "timestamp": "2026-07-05T02:21:30.438Z" }
-      },
       "transactions": {
         "first": { "sequenceNumber": 237661232, "timestamp": "2026-01-23T22:30:07.386Z" }
       },
-      "transactionsByAddress": {
-        "first": { "sequenceNumber": 294775698, "timestamp": "2026-07-05T02:21:29.341Z" }
+      "events": {
+        "first": { "sequenceNumber": 237661232, "timestamp": "2026-01-23T22:30:07.386Z" }
+      },
+      "liveObjects": {
+        "first": { "sequenceNumber": 359589237, "timestamp": "2026-12-24T22:38:00.126Z" }
       }
     }
   }
 }
 ```
 
-A query outside its window returns an empty result, not an error. A filtered list returns no `nodes`, a `transaction` lookup returns `null`, and a `checkpoint` below the floor returns its `sequenceNumber` with every other field `null`. Check `availableRange` before you read an empty result as "no data".
+For the `transaction` and `checkpoint` lookups, `availableRange` reports `0` instead of the oldest checkpoint, so use the range of `transactions` or `checkpoints` for them.
 
-The windows move — the filtered window rolls forward with every checkpoint — so read `availableRange` at runtime instead of hard-coding checkpoint numbers. The gRPC interface on the same node reports the matching floor as `lowestAvailableCheckpoint` — see [Checkpoint retention](/docs/sui-grpc-endpoint#checkpoint-retention). For data older than these windows, query an archival service — see Sui's [Archival Store and Service](https://docs.sui.io/develop/accessing-data/archival-store).
+A query outside its window behaves differently by type:
+
+- Lists return no `nodes`, and a `transaction` or past `object` lookup returns `null`. Check `availableRange` before you read an empty result as "no data".
+- A `checkpoint` lookup fails with `INTERNAL_SERVER_ERROR` and names the lowest available checkpoint, unless `sequenceNumber` is the only field you request.
+- A `balances` or owned `objects` read with an `atCheckpoint` that is too old fails with `Request is outside consistent range`.
+
+The oldest checkpoint can change, so read `availableRange` at runtime instead of hard-coding checkpoint numbers. The gRPC interface on the same node reports it as `lowestAvailableCheckpoint` — see [Checkpoint retention](/docs/sui-grpc-endpoint#checkpoint-retention). For older data, query an archival service — see Sui's [Archival Store and Service](https://docs.sui.io/develop/accessing-data/archival-store).
 
 ## Query limits
 
