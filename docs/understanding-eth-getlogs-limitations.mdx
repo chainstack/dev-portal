@@ -40,12 +40,23 @@ Even within your plan's cap, a busy chain or a high-traffic contract can return 
 
 ## Block range and archive errors
 
-Chainstack returns two different errors for `eth_getLogs` requests that the node won't serve. They look similar, but they have different causes and different fixes.
+Chainstack returns three different errors for `eth_getLogs` requests that the node won't serve. Two of them share the code `-32602`, so check the message to find the cause and the fix.
 
 | Error | Cause | Fix |
 | --- | --- | --- |
 | `-32602` `Block range limit exceeded` | The range between `fromBlock` and `toBlock` is wider than your plan's [block range cap](/docs/limits#evm-range-limits), or the request omits `fromBlock`, which counts the range from block 0 | Set `fromBlock` and split the query into smaller ranges. See [Paginate queries](#paginate-queries) |
+| `-32602` `exceed maximum address limit 1000`, `exceed maximum topic limit 1000`, or similar | The filter lists more than 1,000 addresses, or more than 1,000 values in one topic position | Split the list into several requests. See [Split a long address or topic list](#split-a-long-address-or-topic-list) |
 | `-32002` `Archive, Debug and Trace requests are not available on your current plan` | The query reaches archive data, and your plan doesn't include archive data | Query only recent blocks, or [upgrade to a paid plan](https://chainstack.com/pricing/) |
+
+### `-32602`: too many addresses or topics
+
+On many networks, an `eth_getLogs` filter accepts at most 1,000 addresses, and at most 1,000 values in each topic position. One more returns `-32602`, however narrow the block range is:
+
+```json
+{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"exceed maximum address limit 1000"}}
+```
+
+For the networks that apply this limit and the message each one returns, see [EVM log filter size limits](/docs/limits#evm-log-filter-size-limits). To query a longer list, see [Split a long address or topic list](#split-a-long-address-or-topic-list).
 
 ### `-32602`: the range is too wide
 
@@ -120,6 +131,31 @@ The following is an example using web3.js:
 </CodeGroup>
 
 This example retrieves the `Transfer` events from the first one million blocks after the deployment of the [ApeCoin](https://etherscan.io/address/0x4d224452801aced8b2f0aebe155379bb5d594381) smart contract in chunks of 5,000 blocks. It needs a paid plan: each page is wider than the Developer plan's 100-block cap, and the blocks are archive data.
+
+### Split a long address or topic list
+
+To track more than 1,000 contracts, send one request per 1,000 addresses over the same block range, then merge the results. The following is an example using ethers.js:
+
+```javascript Javascript
+import { JsonRpcProvider } from "ethers";
+
+const provider = new JsonRpcProvider("YOUR_CHAINSTACK_ENDPOINT");
+const MAX_ADDRESSES = 1000;
+
+async function getLogsForAddresses(addresses, fromBlock, toBlock) {
+  const unique = [...new Set(addresses.map((address) => address.toLowerCase()))];
+  let logs = [];
+
+  for (let i = 0; i < unique.length; i += MAX_ADDRESSES) {
+    const address = unique.slice(i, i + MAX_ADDRESSES);
+    logs = logs.concat(await provider.getLogs({ address, fromBlock, toBlock }));
+  }
+
+  return logs.sort((a, b) => a.blockNumber - b.blockNumber || a.index - b.index);
+}
+```
+
+Set `fromBlock` and `toBlock` to block numbers, not `latest`, so that every request covers the same blocks. Split a long list in one topic position the same way.
 
 ### Efficiently filter logs
 
