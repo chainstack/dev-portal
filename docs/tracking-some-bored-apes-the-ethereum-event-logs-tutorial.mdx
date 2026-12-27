@@ -110,8 +110,8 @@ Upon emitting this event, an event log will be created and within that log, the 
 
 <CodeGroup>
   ```js JavaScript
-  const Web3 = require('web3');
-  keccakHash = Web3.utils.keccak256("Transfer(address,address,uint256)")
+  const { Web3 } = require('web3');
+  const keccakHash = Web3.utils.keccak256("Transfer(address,address,uint256)")
   //output : 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef
   ```
 </CodeGroup>
@@ -202,16 +202,14 @@ To [get the event logs using curl](https://support.chainstack.com/hc/en-us/artic
   ```js JavaScript
   curl <HTTP://chainstack-node-url>   -X POST \
   -H "Content-Type: application/json" \
-  --data '{"method":"eth_getLogs","params":[{"fromBlock": "0xFC7FA4","toBlock":"latest","address": "0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D","topics":["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"]}],"id":1,"jsonrpc":"2.0"}'
+  --data '{"method":"eth_getLogs","params":[{"fromBlock": "0xFC7FA4","toBlock":"0xFC8008","address": "0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D","topics":["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"]}],"id":1,"jsonrpc":"2.0"}'
   ```
 </CodeGroup>
 
 As you can see, within the `params` of the request, we have provided the `fromBlock` and `toBlock` fields. They are used to represent the range of blocks to search. While providing the range, keep in mind that the larger the range, the higher the number of logs and thus the higher the response size.
 
 <Info>
-  ### Recommended block range cap
-
-  Even though there are no limitations set in stone, in order to avoid node resource wastage and bulky response payloads, it is recommended to cap the block range at 8,000 for Chainstack Ethereum nodes.
+  Chainstack caps the block range per plan and network. See [EVM range limits](/docs/limits#evm-range-limits).
 </Info>
 
 While providing block numbers for the range, you can either give the hexadecimal representation or use words like `latest` to refer to the latest block. You can also use `pending` and `earliest` for referring to transactions that are not yet mined.
@@ -224,7 +222,7 @@ The web3.js library provides a far more convenient way to fetch the event logs. 
 
 <CodeGroup>
   ```js JavaScript
-  const Web3 = require('web3');
+  const { Web3 } = require('web3');
 
   //node url
   const web3 = new Web3("wss://chainstack-node-endpoint");
@@ -234,33 +232,29 @@ The web3.js library provides a far more convenient way to fetch the event logs. 
   //event signature
   const BAYC_TRANSFER_SIGN = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 
-  var subscription = web3.eth.subscribe('logs', {
-      fromBlock: '<START_BLOCK>',
-      toBlock: 'latest',
-      address: BAYC_CONTRACT_ADDRESS,
-      topics: [BAYC_TRANSFER_SIGN]
-  }, function(error, result){
-      if (!error)
-          console.log(result);
-  })
-  .on("connected", function(subscriptionId){
-      console.log(subscriptionId);
-  })
-  .on("data", function(log){
-      console.log(log);
-  })
-  .on("changed", function(log){
-  });
+  async function main() {
+      const subscription = await web3.eth.subscribe('logs', {
+          address: BAYC_CONTRACT_ADDRESS,
+          topics: [BAYC_TRANSFER_SIGN]
+      });
+      console.log('Subscription ID:', subscription.id);
 
-  // unsubscribes the subscription
-  subscription.unsubscribe(function(error, success){
-      if(success)
-          console.log('Successfully unsubscribed!');
-  });
+      subscription.on("data", function(log){
+          console.log(log);
+      });
+      subscription.on("error", function(error){
+          console.error(error);
+      });
+
+      // to stop receiving logs, call:
+      // await subscription.unsubscribe();
+  }
+
+  main().catch(console.error);
   ```
 </CodeGroup>
 
-Using the above script, we are setting up a subscription channel that will capture all the logs that were generated within the given block range (`fromBlock`,`toBlock`). In the script, while providing the block number, you can directly use the decimal representation of the number.
+The script opens a subscription that prints every new `Transfer` log from the moment it connects. A subscription doesn't return past logs. To read those, call `web3.eth.getPastLogs()` with a block range.
 
 Here, since we are expecting a stream of data, we are using the WSS endpoint of our Chainstack node. Just like our curl request, we have provided the contract address and the event signature within the `topics` field as a means to filter the events.
 
@@ -268,7 +262,7 @@ To provide more filtering, you can specify more topics in the `topics` array. To
 
 <CodeGroup>
   ```js JavaScript
-  const Web3 = require('web3');
+  const { Web3 } = require('web3');
 
   //node URL
   const web3 = new Web3("wss://chainstack-node-endpoint");
@@ -286,28 +280,25 @@ To provide more filtering, you can specify more topics in the `topics` array. To
   // add zeros to cover the 32 byte size limit
   var hex_32 = web3.utils.padLeft(hex,64)
 
-  var subscription = web3.eth.subscribe('logs', {
-      fromBlock: '<START_BLOCK>',
-      address: BAYC_CONTRACT_ADDRESS,
-      topics: [BAYC_TRANSFER_SIGN,null,null,hex_32]
-  }, function(error, result){
-      if (!error)
-          console.log(result);
-  })
-  .on("connected", function(subscriptionId){
-      console.log(subscriptionId);
-  })
-  .on("data", function(log){
-      console.log(log);
-  })
-  .on("changed", function(log){
-  });
+  async function main() {
+      const subscription = await web3.eth.subscribe('logs', {
+          address: BAYC_CONTRACT_ADDRESS,
+          topics: [BAYC_TRANSFER_SIGN,null,null,hex_32]
+      });
+      console.log('Subscription ID:', subscription.id);
 
-  // unsubscribes the subscription
-  subscription.unsubscribe(function(error, success){
-      if(success)
-          console.log('Successfully unsubscribed!');
-  });
+      subscription.on("data", function(log){
+          console.log(log);
+      });
+      subscription.on("error", function(error){
+          console.error(error);
+      });
+
+      // to stop receiving logs, call:
+      // await subscription.unsubscribe();
+  }
+
+  main().catch(console.error);
   ```
 </CodeGroup>
 

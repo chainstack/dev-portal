@@ -180,7 +180,7 @@ Set up a Node project:
 
    <CodeGroup>
      ```javascript fetchLogs.js
-     const Web3 = require('web3');
+     const { Web3 } = require('web3');
 
      // Add your Chainstack node endpoint (HTTPS)
      const chainstackRpcUrl = 'YOUR_CHAINSTACK_ENDPOINT';
@@ -194,7 +194,7 @@ Set up a Node project:
 
      // Define the filter options for fetching USDC transfer logs
      const filterOptions = {
-       fromBlock: 'latest', // Start from the genesis block
+       fromBlock: 'latest', // Read the latest block only
        address: usdcContractAddress,
        topics: [transferEventSignature],
      };
@@ -229,7 +229,7 @@ Set up a Node project:
 
 The code starts by importing the `Web3` library, which is the primary library for interacting with Ethereum nodes. We then provide the Chainstack node endpoint, which is used to connect to the Ethereum Mainnet. The USDC token contract address and the `Transfer` event signature are defined to be used in the log filter.
 
-We create a `filterOptions` object, which contains the necessary filter parameters, such as the starting and ending blocks (`fromBlock` and `toBlock`), the contract address, and the event signature. This object is used as input for the `web3.eth.getPastLogs()` method, which fetches logs matching the filter options.
+We create a `filterOptions` object, which contains the necessary filter parameters, such as the starting block (`fromBlock`), the contract address, and the event signature. This object is used as input for the `web3.eth.getPastLogs()` method, which fetches logs matching the filter options.
 
 Upon successful retrieval of the logs, the function iterates through each log entry, decoding the log data using the `Transfer` event ABI. The decoded log information is then printed to the console, showing the sender, recipient, and value of each USDC transfer.
 
@@ -251,7 +251,7 @@ Retrieve logs matching a filter in a single call:
       "method": "eth_getLogs",
       "params": [{
         "fromBlock": "0xCD0E64",
-        "toBlock": "latest",
+        "toBlock": "0xCD0EC8",
         "address": "0x514910771af9ca656af840dff83e8264ecf986ca",
         "topics": [
           "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -261,7 +261,7 @@ Retrieve logs matching a filter in a single call:
   ```
 </CodeGroup>
 
-This example reads all ERC-20 `Transfer` events for the [Chainlink (LINK) token contract](https://etherscan.io/token/0x514910771af9ca656af840dff83e8264ecf986ca) starting at [block 13,438,564](https://etherscan.io/block/13438564) (`0xCD0E64` in hex). The topic hash `0xddf2…3b3ef` is the Keccak-256 of `Transfer(address,address,uint256)`.
+This example reads all ERC-20 `Transfer` events for the [Chainlink (LINK) token contract](https://etherscan.io/token/0x514910771af9ca656af840dff83e8264ecf986ca) from [block 13,438,564](https://etherscan.io/block/13438564) (`0xCD0E64` in hex) to block 13,438,664 (`0xCD0EC8`). The width of the range is capped per plan. See [EVM range limits](/docs/limits#evm-range-limits). The topic hash `0xddf2…3b3ef` is the Keccak-256 of `Transfer(address,address,uint256)`.
 
 Block numbers must be hex with a `0x` prefix, or the tags `latest`, `earliest`, `pending`, `safe`, `finalized`.
 
@@ -279,7 +279,7 @@ When you want to register a filter once and read it back later (or repeatedly wi
       "method": "eth_newFilter",
       "params": [{
         "fromBlock": "0xCD0E64",
-        "toBlock": "latest",
+        "toBlock": "0xCD0EC8",
         "address": "0x514910771af9ca656af840dff83e8264ecf986ca",
         "topics": [
           "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -323,23 +323,19 @@ Once you fetch the endpoint, use the following code to *subscribe* to event logs
 
 <CodeGroup>
   ```javascript Javascript
-  const Web3 = require('web3');
+  const { Web3 } = require('web3');
 
   // Add your Chainstack node endpoint (WSS)
   const chainstackRpcUrl = 'YOUR_CHAINSTACK_ENDPOINT';
 
   // Configure reconnect options for WebsocketProvider
-  const websocketOptions = {
-    clientConfig: {
-      reconnect: {
-        auto: true, // Automatically attempt to reconnect
-        delay: 5000, // Reconnect after 5 seconds
-        maxRetries: 10, // Max number of retries
-      },
-    },
+  const reconnectOptions = {
+    autoReconnect: true, // Automatically attempt to reconnect
+    delay: 5000, // Reconnect after 5 seconds
+    maxAttempts: 10, // Max number of retries
   };
 
-  const web3 = new Web3(new Web3.providers.WebsocketProvider(chainstackRpcUrl, websocketOptions));
+  const web3 = new Web3(new Web3.providers.WebsocketProvider(chainstackRpcUrl, {}, reconnectOptions));
 
   // USDC token contract address on Ethereum mainnet
   const usdcContractAddress = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
@@ -353,44 +349,47 @@ Once you fetch the endpoint, use the following code to *subscribe* to event logs
     topics: [transferEventSignature],
   };
 
+  // Define the Transfer event ABI
+  const transferEventInputs = [
+    { type: 'address', name: 'from', indexed: true },
+    { type: 'address', name: 'to', indexed: true },
+    { type: 'uint256', name: 'value', indexed: false },
+  ];
+
   // Subscribe to logs and process USDC transfer events
-  web3.eth.subscribe('logs', filterOptions, (error, log) => {
-    if (error) {
-      console.error('Error:', error);
-      return;
-    }
+  async function main() {
+    const subscription = await web3.eth.subscribe('logs', filterOptions);
 
-    // Define the Transfer event ABI
-    const transferEventInputs = [
-      { type: 'address', name: 'from', indexed: true },
-      { type: 'address', name: 'to', indexed: true },
-      { type: 'uint256', name: 'value', indexed: false },
-    ];
+    subscription.on('data', (log) => {
+      // Decode the log data
+      const decodedLog = web3.eth.abi.decodeLog(transferEventInputs, log.data, log.topics.slice(1));
 
-    // Decode the log data
-    const decodedLog = web3.eth.abi.decodeLog(transferEventInputs, log.data, log.topics.slice(1));
+      // Log the decoded transfer event data
+      console.log('USDC Transfer:');
+      console.log('  From:', decodedLog.from);
+      console.log('  To:', decodedLog.to);
+      console.log('  Value (in USDC):', parseInt(decodedLog.value) / 1e6);
+    });
 
-    // Log the decoded transfer event data
-    console.log('USDC Transfer:');
-    console.log('  From:', decodedLog.from);
-    console.log('  To:', decodedLog.to);
-    console.log('  Value (in USDC):', parseInt(decodedLog.value) / 1e6);
-  });
+    subscription.on('error', (error) => console.error('Error:', error));
+  }
+
+  main().catch(console.error);
   ```
 </CodeGroup>
 
-The given code leverages the `subscribe` method available in the web3.js library to enable real-time monitoring of logs. The `subscribe` method sets up a WebSocket connection with the Ethereum node, allowing for efficient and continuous updates on new events without the need for polling. In this specific example, the code creates a subscription to the 'logs' event, applying a filter to focus on the USDC token contract's `Transfer` events. Upon receiving a new log event matching the filter criteria, the callback function is triggered, processing and decoding the event data to extract valuable information about the USDC transfers occurring on the Ethereum network.
+The given code leverages the `subscribe` method available in the web3.js library to enable real-time monitoring of logs. The `subscribe` method sets up a WebSocket connection with the Ethereum node, allowing for efficient and continuous updates on new events without the need for polling. In this specific example, the code creates a subscription to the 'logs' event, applying a filter to focus on the USDC token contract's `Transfer` events. Upon receiving a new log event matching the filter criteria, the `data` event handler runs, processing and decoding the event data to extract valuable information about the USDC transfers occurring on the Ethereum network.
 
 The code is also designed to automatically reconnect to the Ethereum node if the WebSocket connection is lost or interrupted. This is important to ensure that the script continues to monitor USDC transfers without manual intervention in case of connection issues.
 
-The reconnection logic is implemented using the `clientConfig` option when creating a new instance of`Web3.providers.WebsocketProvider`. This option allows you to customize the behavior of the WebSocket client, allowing automatic reconnection attempts following the delay and maximum retries specified in the `websocketOptions`.
+The reconnection logic is set in `reconnectOptions`, the third argument of `Web3.providers.WebsocketProvider`. It turns automatic reconnection on and sets the delay between attempts and the maximum number of attempts.
 
 ## Making the best out of Ethereum logs and filters
 
 When developing Ethereum applications, it's important to ensure that your code is efficient, secure, and scalable. To help you build reliable and performant applications, we have compiled a list of best practices for retrieving and using event logs and filters in Ethereum. These recommendations cover various aspects of development, such as safe block range, optimal coding practices, and more. By following these guidelines, you can improve your application's performance and ensure seamless interactions with the Ethereum network. Here are a few best practices that you can follow while using Ethereum logs and filters:
 
 1. **Use the latest version of web3.js**. Make sure to always use the most recent version of the web3.js library, as it includes the latest features, optimizations, and security fixes.
-2. **Choose a safe block range**. When retrieving event logs, it is essential to choose a reasonable block range. Requesting too large a range may lead to timeouts and slow response times. If you need to retrieve logs from a wide range, consider breaking the request into smaller chunks. Chainstack does not impose strict limitations on the block range you can query. However, for optimal performance, on the Ethereum network, we suggest keeping the block range within 5,000 blocks.
+2. **Choose a safe block range**. When retrieving event logs, it is essential to choose a reasonable block range. Requesting too large a range may lead to timeouts and slow response times. If you need to retrieve logs from a wide range, consider breaking the request into smaller chunks. Chainstack caps the block range per plan and network. See [EVM range limits](/docs/limits#evm-range-limits).
 3. **Filter events by indexed parameters**. Using indexed parameters in your event filters can significantly improve efficiency by allowing you to target specific logs. Make use of indexed event parameters whenever possible.
 4. **Monitor for new events**. Use the web3.js library's built-in event subscription feature to monitor new events in real-time. This can help you avoid the need to constantly poll for updates.
 5. **Throttle your requests**. To avoid overwhelming your Ethereum provider, throttle your requests to a reasonable rate. You can use libraries like `lodash` to implement request throttling easily.

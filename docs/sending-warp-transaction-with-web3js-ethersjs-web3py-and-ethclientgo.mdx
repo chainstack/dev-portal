@@ -89,31 +89,35 @@ web3.js is a library that allows you to interact with a local or remote Ethereum
 
 <CodeGroup>
   ```javascript Javascript
-  const Web3 = require("web3");
+  const { Web3 } = require("web3");
 
   var url = "YOUR_CHAINSTACK_ENDPOINT"
   var publicKey = "YOUR_ADDRESS"
   var privateKey = "YOUR_PRIVATE_KEY"
 
-  const web3 = new Web3(url);
+  async function main() {
+      const web3 = new Web3(url);
 
-  const transaction = {
-    from: publicKey,
-    to: publicKey,
-    value: 100,
-    gas: 30000,
-    gasPrice: 1000000000,
-  };
+      const transaction = {
+          from: publicKey,
+          to: publicKey,
+          value: 100,
+          gas: 30000,
+          gasPrice: await web3.eth.getGasPrice(),
+      };
 
-  const signedTransaction = await web3.eth.accounts.signTransaction(transaction, privateKey);
-  const transactionHash = await web3.eth.sendSignedTransaction(signedTransaction.rawTransaction);
-  const transactionReceipt = await web3.eth.getTransactionReceipt(transactionHash);
+      const signedTransaction = await web3.eth.accounts.signTransaction(transaction, privateKey);
+      // Resolves with the receipt once the transaction is in a block
+      const transactionReceipt = await web3.eth.sendSignedTransaction(signedTransaction.rawTransaction);
 
-  console.log(transactionReceipt);
+      console.log(transactionReceipt);
+  }
+
+  main().catch(console.error);
   ```
 </CodeGroup>
 
-## Executing a Waro\p transaction with ethers.js
+## Executing a Warp transaction with ethers.js
 
 ethers.js is a complete Ethereum library and wallet implementation prioritizing compactness and simplicity. Here's how you can send a Warp transaction using ethers.js:
 
@@ -127,7 +131,7 @@ ethers.js is a complete Ethereum library and wallet implementation prioritizing 
 
   async function main() {
       const provider = new ethers.JsonRpcProvider(url);
-      balance = await provider.getBalance(publicKey)
+      const balance = await provider.getBalance(publicKey)
       console.log("balance is " + balance)
       var nonce = await provider.getTransactionCount(publicKey);
       console.log("nonce is " + nonce)
@@ -136,8 +140,7 @@ ethers.js is a complete Ethereum library and wallet implementation prioritizing 
 
       var transaction = {
           'to': publicKey,
-          'value': 100,
-          'maxGasFee': 6000000000000000
+          'value': 100
       };
       console.log("sending tx")
       wallet.sendTransaction(transaction)
@@ -189,39 +192,62 @@ ethClient.go is a Go-based Ethereum client that allows you to interact with the 
   package main
 
   import (
+      "context"
       "fmt"
+      "log"
       "math/big"
+
+      "github.com/ethereum/go-ethereum/core/types"
+      "github.com/ethereum/go-ethereum/crypto"
       "github.com/ethereum/go-ethereum/ethclient"
   )
 
   func main() {
-    client, err := ethclient.Dial("YOUR_CHAINSTACK_ENDPOINT")
+      ctx := context.Background()
+
+      client, err := ethclient.Dial("YOUR_CHAINSTACK_ENDPOINT")
       if err != nil {
-          panic(err)
+          log.Fatal(err)
       }
 
-  		publicKey := ""
-  		privateKey := ""
+      // The private key without the 0x prefix
+      privateKey, err := crypto.HexToECDSA("YOUR_PRIVATE_KEY")
+      if err != nil {
+          log.Fatal(err)
+      }
+      address := crypto.PubkeyToAddress(privateKey.PublicKey)
+
+      chainID, err := client.ChainID(ctx)
+      if err != nil {
+          log.Fatal(err)
+      }
+      nonce, err := client.PendingNonceAt(ctx, address)
+      if err != nil {
+          log.Fatal(err)
+      }
+      gasPrice, err := client.SuggestGasPrice(ctx)
+      if err != nil {
+          log.Fatal(err)
+      }
 
       // Create the transaction
-      transaction := types.Transaction{
-          From: publicKey,
-          To: publicKey,
-          Value: big.NewInt(1000000000000),  // in wei
-          Gas: 3000,
-          GasPrice: big.NewInt(1000000000),  // in wei
+      transaction := types.NewTx(&types.LegacyTx{
+          Nonce:    nonce,
+          To:       &address,
+          Value:    big.NewInt(100), // in wei
+          Gas:      30000,
+          GasPrice: gasPrice,
+      })
+
+      signedTransaction, err := types.SignTx(transaction, types.LatestSignerForChainID(chainID), privateKey)
+      if err != nil {
+          log.Fatal(err)
       }
 
-      signedTransaction, err := transaction.Sign(types.Secp256k1PrivateKey(crypto.FromECDSA(common.HexToECDSA(privateKey))))
-      if err != nil {
-          panic(err)
+      if err := client.SendTransaction(ctx, signedTransaction); err != nil {
+          log.Fatal(err)
       }
-
-      txHash, err := client.SendTransaction(signedTransaction)
-      if err != nil {
-          panic(err)
-      }
-      fmt.Println(txHash)
+      fmt.Println(signedTransaction.Hash().Hex())
   }
   ```
 </CodeGroup>
