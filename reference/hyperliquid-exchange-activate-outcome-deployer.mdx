@@ -1,0 +1,151 @@
+---
+title: "activateOutcomeDeployer | Hyperliquid exchange"
+openapi: /openapi/hyperliquid_node_api/hypercore_exchange/exchange_activate_outcome_deployer.json post /exchange
+description: "Activates an account as a HIP-4 outcome market deployer on Hyperliquid with its own venue name, or deactivates it. Served by the public Hyperliquid API."
+---
+
+<Info>
+You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as Hyperliquid's node software does not support it. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
+</Info>
+
+<Note>
+This endpoint requires signature authentication. See our comprehensive [Authentication via Signatures guide](/docs/hyperliquid-authentication-guide) for implementation details.
+</Note>
+
+Activates the account as a HIP-4 outcome market deployer and reserves its venue name, or deactivates it. After activation, the account deploys and settles markets with [outcomeDeploy](/reference/hyperliquid-exchange-outcome-deploy).
+
+<Visibility for="humans">
+<Check>
+**Get your own node endpoint today**
+
+[Start for free](https://console.chainstack.com/) and get your app to production levels immediately. No credit card required.
+
+You can sign up with your GitHub, X, Google, or Microsoft account.
+</Check>
+</Visibility>
+
+## Parameters
+
+### Required parameters
+
+* `action` (object, required) — The action object containing:
+  * `type` (string) — `"activateOutcomeDeployer"`
+  * One of these fields:
+    * `activate` (object) — Activates the account. Contains `venueName` (string), the venue name to reserve
+    * `deactivate` (null) — Deactivates the account
+* `nonce` (number, required) — Current timestamp in milliseconds
+* `signature` (object, required) — Signature of the action, made with the L1 action signing scheme. See [L1 action signing](/docs/hyperliquid-l1-action-signing)
+
+## Activation requirements
+
+* The venue name is 2–4 lowercase ASCII letters. It must differ from every other venue name, including the names of deactivated deployers, and from every perp DEX name.
+* The account must use the Standard account abstraction mode. See [userSetAbstraction](/reference/hyperliquid-exchange-user-set-abstraction).
+* The account must hold the required stake for as long as it is a deployer. This stake adds to its other staking requirements, such as the one for a HIP-3 DEX.
+
+## Deactivation requirements
+
+* The minimum staking period of 183 days has passed.
+* The deployer has no active outcomes.
+
+<Warning>
+Deactivation is permanent. The account can't activate again, and its venue name stays reserved.
+</Warning>
+
+## Returns
+
+Returns an object with the action status:
+
+* `status` — `"ok"` if Hyperliquid accepted the action, or `"err"` if it rejected it
+* `response` — Action result, or the error message if `status` is `"err"`
+
+## Example request
+
+<CodeGroup>
+
+```shell cURL
+curl -X POST https://api.hyperliquid.xyz/exchange \
+  -H "Content-Type: application/json" \
+  -d '{
+    "action": {
+      "type": "activateOutcomeDeployer",
+      "activate": {
+        "venueName": "ab"
+      }
+    },
+    "nonce": 1765300000000,
+    "signature": {...}
+  }'
+```
+
+```python Python (hyperliquid-python-sdk)
+from eth_account import Account
+from hyperliquid.exchange import Exchange
+from hyperliquid.utils import constants
+from hyperliquid.utils.signing import get_timestamp_ms, sign_l1_action
+
+wallet = Account.from_key("0x...")  # the account's private key
+exchange = Exchange(wallet, constants.MAINNET_API_URL)
+
+# The SDK has no activateOutcomeDeployer helper, so sign the action and post it directly.
+nonce = get_timestamp_ms()
+# Activate the account as a deployer with the venue name ab.
+action = {
+    "type": "activateOutcomeDeployer",
+    "activate": {
+        "venueName": "ab",
+    },
+}
+signature = sign_l1_action(
+    wallet,
+    action,
+    None,  # vault address
+    nonce,
+    None,  # expires_after
+    exchange.base_url == constants.MAINNET_API_URL,
+)
+result = exchange._post_action(action, signature, nonce)
+print(result)
+```
+
+```typescript TypeScript (@nktkas/hyperliquid)
+import { signL1Action } from "@nktkas/hyperliquid/signing";
+import { privateKeyToAccount } from "viem/accounts";
+
+const wallet = privateKeyToAccount("0x..."); // the account's private key
+
+// Sign the action and post it directly. Keep the fields in this order,
+// because the signature covers the serialized action.
+// Activate the account as a deployer with the venue name ab.
+const action = {
+  type: "activateOutcomeDeployer",
+  activate: {
+    venueName: "ab",
+  },
+};
+const nonce = Date.now();
+const signature = await signL1Action({ wallet, action, nonce });
+
+const response = await fetch("https://api.hyperliquid.xyz/exchange", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ action, nonce, signature }),
+});
+console.log(await response.json());
+```
+
+</CodeGroup>
+
+## Response example
+
+```json
+{
+  "status": "ok",
+  "response": {
+    "type": "default"
+  }
+}
+```
+
+<Warning>
+Always ensure your system clock is synchronized. Nonce must be within a reasonable time window of the current server time or the request will be rejected.
+</Warning>

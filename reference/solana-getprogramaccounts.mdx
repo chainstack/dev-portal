@@ -312,14 +312,15 @@ For real-time account monitoring, consider [Solana Geyser with Yellowstone gRPC]
 * Use `dataSlice` to reduce response size when you only need specific fields from account data.
 * For large result sets, use the [two-phase fetch pattern](#two-phase-fetch-for-large-result-sets) — get pubkeys first, then fetch data in batches with `getMultipleAccounts`.
 * Be mindful of [rate limits](/docs/limits) — `getProgramAccounts` has lower per-method RPS limits than standard calls.
-* Do not call `getProgramAccounts` on the Token Program (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`) or Kin (`kinXdEcpDQeHPEuQnqmUgtYykqKGVFq6CeVX5iAHJq6`) directly — these are [excluded from indexing](/docs/limits). Use [`getTokenAccountsByOwner`](/reference/solana-gettokenaccountsbyowner) instead.
+* Do not call `getProgramAccounts` on the Token Program (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`), Token-2022 (`TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`), or Kin (`kinXdEcpDQeHPEuQnqmUgtYykqKGVFq6CeVX5iAHJq6`) without filters. These requests are rejected with `-32602`. On the Token Program with `dataSize` and `memcmp` filters (mint at offset 0, owner at offset 32), the request works, including for the Kin mint. To get all token accounts of one wallet, use [`getTokenAccountsByOwner`](/reference/solana-gettokenaccountsbyowner) instead.
+* Very large mints, such as Kin or USDC, have tens of millions of token accounts. A request filtered only by such a mint can hit the [scan limits](/docs/limits#solana-scan-method-limits). Add an owner `memcmp` filter at offset 32 and use `dataSlice`.
 
 ## Error reference
 
 Three common errors specific to `getProgramAccounts`:
 
 * **`-32602` — unfiltered request blocked** — returned when calling `getProgramAccounts` without filters on a large program (e.g., Token-2022). Add `dataSize` and/or `memcmp` filters.
-* **`-32010` — program excluded from secondary index** — returned when the program is too large to index (e.g., the Token Program `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`). Use [`getTokenAccountsByOwner`](/reference/solana-gettokenaccountsbyowner) instead.
+* **`-32010` — program excluded from secondary index** — returned when the program is excluded from the secondary index on the node. For SPL Token accounts of one wallet, use [`getTokenAccountsByOwner`](/reference/solana-gettokenaccountsbyowner) instead.
 * **`500` — missing config object** — returned when the `params` array contains only the program ID without a configuration object. Always pass a config object as the second parameter, even if empty (`{}`).
 
 ## Related methods

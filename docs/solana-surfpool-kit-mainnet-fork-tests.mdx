@@ -6,8 +6,8 @@ description: "Run TypeScript tests against Solana Mainnet state forked from your
 **TLDR:**
 * The Surfpool Kit plugin, `@solana/surfpool/kit`, starts a local Surfnet inside your test process and connects a [Solana Kit](https://github.com/anza-xyz/kit) client to it, with a funded payer and typed cheatcodes.
 * Pass your Chainstack Solana Mainnet endpoint as `remoteRpcUrl`, and the Surfnet forks Mainnet: each account is copied from your endpoint the first time something reads it, and every transaction runs locally. Without `remoteRpcUrl`, the Surfnet is offline and Mainnet accounts don't exist in it.
-* The test suite in this guide reads the real USDC mint, gives a wallet 1,000 USDC with a cheatcode, sends a transfer, profiles compute units without sending, and moves the clock forward 30 days. A run takes about 2 seconds and sends 12 read requests to your endpoint.
-* Set `slotTimeMs: 400` if your code depends on slots or epochs. With the default 1 ms slot, moving the clock forward 30 days advances 6,000 epochs instead of 15.
+* The test suite in this guide reads the real USDC mint, gives a wallet 1,000 USDC with a cheatcode, sends a transfer, profiles compute units without sending, and moves the clock forward 30 days. A run takes a few seconds and sends 12 read requests to your endpoint.
+* Set `slotTimeMs: 200` if your code depends on slots or epochs. With the default 1 ms slot, moving the clock forward 30 days advances 6,000 epochs instead of 30.
 
 ## Main article
 
@@ -101,7 +101,7 @@ describe("USDC on a Solana Mainnet fork", () => {
 
   before(async () => {
     client = await createClient()
-      .use(surfpool({ surfnet: { remoteRpcUrl: CHAINSTACK_ENDPOINT, slotTimeMs: 400 } }))
+      .use(surfpool({ surfnet: { remoteRpcUrl: CHAINSTACK_ENDPOINT, slotTimeMs: 200 } }))
       .use(tokenProgram());
   });
 
@@ -222,7 +222,7 @@ The test builds this transaction by hand rather than with `planTransaction()`. A
 
 The `timeTravel` cheatcode takes `absoluteTimestamp` in milliseconds and moves the Clock sysvar to that time. Use it to test vesting schedules, lockups, and other time-based logic.
 
-The Surfnet converts the time difference into slots using `slotTimeMs`. With `slotTimeMs: 400`, moving 30 days forward advances about 6.48 million slots and 15 epochs, as on Mainnet. With the default of 1 ms, the same move advances about 2.59 billion slots and 6,000 epochs.
+The Surfnet converts the time difference into slots using `slotTimeMs`. With `slotTimeMs: 200`, the Mainnet slot target, moving 30 days forward advances about 12.96 million slots and 30 epochs. With the default of 1 ms, the same move advances about 2.59 billion slots and 6,000 epochs.
 
 ## Run the tests
 
@@ -230,17 +230,17 @@ The Surfnet converts the time difference into slots using `slotTimeMs`. With `sl
 CHAINSTACK_ENDPOINT=YOUR_CHAINSTACK_ENDPOINT node --test
 ```
 
-On Node.js 24, the output looks like this:
+The output looks like this:
 
 ```text
 ▶ USDC on a Solana Mainnet fork
-  ✔ reads the USDC mint from mainnet (444.605625ms)
-  ✔ transfers USDC without touching mainnet (471.001583ms)
-  ✔ profiles a transfer without sending it (298.677291ms)
-  ℹ compute units: 13630
-  ✔ moves the clock forward 30 days (8.218292ms)
-  ℹ epoch 1054 -> 1069, slot 455644639 -> 462124638
-✔ USDC on a Solana Mainnet fork (1873.32875ms)
+  ✔ reads the USDC mint from mainnet (145.540417ms)
+  ✔ transfers USDC without touching mainnet (113.842125ms)
+  ✔ profiles a transfer without sending it (49.367042ms)
+  ℹ compute units: 15130
+  ✔ moves the clock forward 30 days (5.721ms)
+  ℹ epoch 1122 -> 1152, slot 485011208 -> 497971203
+✔ USDC on a Solana Mainnet fork (3012.839708ms)
 ℹ tests 4
 ℹ suites 1
 ℹ pass 4
@@ -248,7 +248,7 @@ On Node.js 24, the output looks like this:
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 2014.683083
+ℹ duration_ms 3449.326084
 ```
 
 The compute units change from run to run because each run uses a new recipient. Creating the recipient's associated token account searches for a valid address, and each extra search step costs 1,500 compute units.

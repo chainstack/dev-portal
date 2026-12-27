@@ -7,7 +7,7 @@ description: "Build a trustless token-swap escrow on Solana with Anchor — PDA-
 * Escrow is the canonical Solana program pattern — every DEX, order book, and marketplace reuses the same primitives.
 * A maker deposits token A into a PDA-owned vault and records how much token B they want. A taker completes the swap atomically, or the maker refunds at any time.
 * The program demonstrates PDA-signed CPIs, the Token interface (works with both legacy SPL Token and Token-2022), atomic two-legged transfers, and returning rent when accounts close.
-* Uses Anchor 1.0.0 (April 2026). All three canonical reference implementations — `solana-foundation/anchor/tests/escrow`, `solana-foundation/solana-bootcamp-2026/04-escrow`, and `solana-developers/program-examples/tokens/escrow/anchor` — converge on the patterns in this guide.
+* Uses Anchor 1.2.2. All three canonical reference implementations — `otter-sec/anchor/tests/escrow`, `solana-foundation/solana-bootcamp-2026/04-escrow`, and `solana-developers/program-examples/tokens/escrow/anchor` — converge on the patterns in this guide.
 
 ## Why learn the escrow pattern
 
@@ -32,22 +32,24 @@ This guide assumes you have read [Solana: Anchor development](/docs/solana-ancho
 
 ## Prerequisites
 
-Install the tooling if you have not done so already. This guide targets Anchor 1.0.0.
+Install the tooling if you have not done so already. This guide targets Anchor 1.2.2.
 
 | Tool | Version | Install |
 |------|---------|---------|
 | Rust | 1.89.0+ | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
-| Solana CLI | 3.1.10+ | `sh -c "\$(curl -sSfL https://release.anza.xyz/v3.1.10/install)"` |
-| Anchor CLI | 1.0.0 | `cargo install avm --git https://github.com/solana-foundation/anchor --locked && avm install 1.0.0 && avm use 1.0.0` |
+| Solana CLI | 4.3.0+ | `sh -c "\$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"` |
+| Anchor CLI | 1.2.2 | `cargo install avm --git https://github.com/otter-sec/anchor --tag v1.2.2 --locked && avm install 1.2.2 && avm use 1.2.2` |
 | Node.js | 22+ | [nodejs.org](https://nodejs.org/) |
 | Yarn | 1.22+ | `npm install -g yarn` |
+| Surfpool | 1.1.2+ | [Installation instructions](https://github.com/solana-foundation/surfpool?tab=readme-ov-file#installation) |
 
 Verify your setup:
 
 ```shell
-anchor --version    # anchor-cli 1.0.0
-solana --version    # solana-cli 3.1.x
+anchor --version    # anchor-cli 1.2.2
+solana --version    # solana-cli 4.4.2
 rustc --version     # rustc 1.89.0+
+surfpool --version  # surfpool 1.1.2+
 ```
 
 ## The design
@@ -85,40 +87,37 @@ Both `take` and `refund` close the vault and the Escrow account, returning the r
 
 ## Project setup
 
-Scaffold a new Anchor workspace:
+Scaffold a new Anchor workspace with a TypeScript test setup:
 
 ```shell
-anchor init anchor-escrow
+anchor init anchor-escrow --test-template mocha
 cd anchor-escrow
 ```
 
-The default `--template modular` layout gives you separate files for instructions, state, and errors — the structure this guide uses. Replace the placeholder content with the files below.
+The default template gives you separate files for instructions, state, and errors, which is the structure this guide uses. The guide replaces the template's counter program. You can delete the files it leaves unused: `constants.rs`, `instructions/initialize.rs`, and `instructions/increment.rs`.
 
 ### Cargo.toml
 
-Open `programs/anchor-escrow/Cargo.toml` and set the dependencies:
+Open `programs/anchor-escrow/Cargo.toml` and set the dependencies. Add `anchor-spl/idl-build` to the existing `idl-build` feature, because the IDL build fails without it:
 
 ```toml
 [dependencies]
-anchor-lang = { version = "1.0.0", features = ["init-if-needed"] }
-anchor-spl = "1.0.0"
+anchor-lang = { version = "1.2.2", features = ["init-if-needed"] }
+anchor-spl = "1.2.2"
+
+[features]
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
 ```
+
+Keep the other entries that the template has under `[features]`.
 
 <Warning>
 `init-if-needed` is gated behind a feature flag because it opens a **re-initialization attack vector**: an attacker who can close the account between two of the program's instructions can then call the instruction again and the `init_if_needed` branch will re-create the account from scratch — wiping state, zeroing balances, or handing ownership to a new authority depending on the constraints. Anchor forces an explicit opt-in so you have to acknowledge this and mitigate it. Our `take` and `refund` use the flag deliberately (so the taker does not have to pre-create recipient ATAs), and the `associated_token::authority = …` constraint plus the fact that the accounts carry no state between calls make the re-init path safe. Always pair `init_if_needed` with full mint/authority/token-program constraints, and think twice about using it on any account that stores program state.
 </Warning>
 
-### Program ID
-
-Generate a program keypair and write its public key into `declare_id!` and `Anchor.toml`:
-
-```shell
-anchor keys sync
-```
-
 ## State
 
-Create `programs/anchor-escrow/src/state.rs`:
+Replace `programs/anchor-escrow/src/state.rs`:
 
 ```rust
 use anchor_lang::prelude::*;
@@ -147,7 +146,7 @@ The six fields record everything the program needs at `take` or `refund` time:
 
 ## Errors
 
-Create `programs/anchor-escrow/src/error.rs`:
+Replace `programs/anchor-escrow/src/error.rs`:
 
 ```rust
 use anchor_lang::prelude::*;
@@ -165,7 +164,7 @@ pub enum EscrowError {
 }
 ```
 
-Anchor 1.0.0 restricts a program to a single `#[error_code]` block. Keep all variants here.
+Anchor restricts a program to a single `#[error_code]` block. Keep all variants here.
 
 ## The `make` instruction
 
@@ -603,7 +602,7 @@ Note the absence of `has_one = mint_b`. `refund` does not touch mint B, so the c
 
 ## Instruction module and `lib.rs`
 
-Create `programs/anchor-escrow/src/instructions/mod.rs`:
+Replace `programs/anchor-escrow/src/instructions.rs`:
 
 ```rust
 pub mod make;
@@ -652,11 +651,14 @@ pub mod anchor_escrow {
 
 ## Building and IDL
 
+Write your program ID into `declare_id!` and `Anchor.toml`, then build:
+
 ```shell
+anchor keys sync
 anchor build
 ```
 
-This compiles the program to `target/deploy/anchor_escrow.so` and emits the IDL at `target/idl/anchor_escrow.json`. If the build fails with a `declare_id!` mismatch, run `anchor keys sync` and rebuild.
+This compiles the program to `target/deploy/anchor_escrow.so` and emits the IDL at `target/idl/anchor_escrow.json`. If you skip `anchor keys sync`, the build only prints a warning, and every instruction then fails with `DeclaredProgramIdMismatch`.
 
 ## A TypeScript test for the full lifecycle
 
@@ -666,7 +668,7 @@ The test uses `@solana/spl-token`, which `anchor init` does not install. Add it 
 yarn add @solana/spl-token @solana/web3.js@1
 ```
 
-Create `tests/anchor-escrow.ts`. This test spins up make → take → refund against the Anchor provider (which points at Surfpool or `solana-test-validator` depending on your `Anchor.toml`):
+Replace `tests/anchor-escrow.ts`. This test spins up make → take → refund against the Anchor provider (which points at Surfpool or `solana-test-validator` depending on your `Anchor.toml`):
 
 ```typescript
 import * as anchor from "@anchor-lang/core";
@@ -859,7 +861,7 @@ anchor test
 A successful run produces three green checkmarks — one per instruction.
 
 <Tip>
-If `anchor test` fails with a connection error, Surfpool is not installed and Anchor 1.0.0 defaults to it. Either install Surfpool or fall back to the legacy validator with `anchor test --validator legacy`.
+`anchor test` runs on Surfpool. If you cannot install Surfpool, run the tests on solana-test-validator with `anchor test --validator legacy`.
 </Tip>
 
 ## Deploying to devnet and mainnet
@@ -872,15 +874,13 @@ solana airdrop 2
 anchor program deploy --provider.cluster devnet
 ```
 
-<Note>
-If `anchor program deploy` returns a 503 from the default devnet RPC, add `--with-compute-unit-price 1` — the built-in fee-bump routes the upload through a higher-priority lane. This is a known workaround for deployment rate-limits. See [Anchor issue #4255](https://github.com/solana-foundation/anchor/issues/4255).
-</Note>
+If the airdrop fails because of the rate limit, use the [Chainstack Solana faucet](https://faucet.chainstack.com/solana-devnet-faucet).
 
 Deploying to mainnet with a [Chainstack Solana node](https://console.chainstack.com/):
 
 ```shell
 anchor program deploy \
-  --provider.cluster https://solana-mainnet.core.chainstack.com/YOUR_AUTH_KEY \
+  --provider.cluster YOUR_CHAINSTACK_ENDPOINT \
   --provider.wallet ~/.config/solana/mainnet.json
 ```
 
@@ -966,17 +966,16 @@ On the client, `seed.toArrayLike(Buffer, "le", 8)` produces the 8-byte little-en
 - [Solana: Anchor development](/docs/solana-anchor-development) — project setup, constraints, deployment, testing
 - [Solana: Program derived addresses and cross-program invocations](/docs/solana-program-derived-addresses-and-cross-program-invocations) — PDA derivation and CPI mechanics
 - [Solana: Token Extensions (Token-2022)](/docs/solana-token-extensions) — extension semantics your escrow may need to handle
-- [Anchor 1.0.0 release notes](https://github.com/solana-foundation/anchor/releases/tag/v1.0.0) — breaking changes from pre-1.0 Anchor
-- [`solana-foundation/anchor` `tests/escrow`](https://github.com/solana-foundation/anchor/tree/master/tests/escrow) — canonical integration test inside the Anchor monorepo
+- [Solana: Rebuild your programs for sBPFv3](/docs/solana-sbpfv3-program-migration) — the bytecode format Solana requires for deployments
+- [Anchor 1.0.0 release notes](https://github.com/otter-sec/anchor/releases/tag/v1.0.0) — breaking changes from pre-1.0 Anchor
+- [`otter-sec/anchor` `tests/escrow`](https://github.com/otter-sec/anchor/tree/master/tests/escrow) — canonical integration test inside the Anchor monorepo
 - [`solana-foundation/solana-bootcamp-2026` `04-escrow`](https://github.com/solana-foundation/solana-bootcamp-2026/tree/main/04-escrow) — maker/take/refund with LiteSVM tests
 - [`solana-developers/program-examples` `tokens/escrow`](https://github.com/solana-developers/program-examples/tree/main/tokens/escrow) — parallel native Rust and Anchor implementations
 - [`solana-program/escrow`](https://github.com/solana-program/escrow) — an alternative production-grade escrow program maintained by the Solana Program Library. It uses a different architecture (TLV-encoded state with pluggable Timelock, Hook, Arbiter, and Block-Token-Extensions modules) and is admin-controlled rather than peer-to-peer; consider it when you need those lifecycle hooks or an arbitrator role. The Anchor maker/taker pattern in this guide is simpler and more suitable when two parties swap directly without governance.
 
 ## Reference repos
 
-These are the source repositories we worked against while writing this guide. They stay closer to reality than docs — check them first when something here looks off.
-
-- [solana-developers/program-examples](https://github.com/solana-developers/program-examples) — canonical escrow examples (`tokens/escrow`); instruction flow and account layout verified here
+- [solana-developers/program-examples](https://github.com/solana-developers/program-examples) — canonical escrow examples (`tokens/escrow`)
 - [solana-program/escrow](https://github.com/solana-program/escrow) — SPL escrow reference; canonical for the vault-PDA ownership pattern
-- [solana-foundation/anchor](https://github.com/solana-foundation/anchor) — Anchor 1.0 test suite includes `tests/escrow`; check for Anchor-idiomatic patterns
-- [solana-foundation/solana-bootcamp-2026](https://github.com/solana-foundation/solana-bootcamp-2026) — bootcamp's `04-escrow` project cross-checked the maker, take, and refund flow
+- [otter-sec/anchor](https://github.com/otter-sec/anchor) — the Anchor test suite includes `tests/escrow`; check for Anchor-idiomatic patterns
+- [solana-foundation/solana-bootcamp-2026](https://github.com/solana-foundation/solana-bootcamp-2026) — the `04-escrow` project covers the make, take, and refund flow

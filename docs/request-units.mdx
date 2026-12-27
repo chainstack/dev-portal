@@ -3,10 +3,6 @@ title: "Request units (RUs)"
 description: How Chainstack bills full and archive requests across all supported protocols, with exact thresholds and method rules.
 ---
 
-import TraderNodeDeprecation from "/snippets/trader-node-deprecation.mdx";
-
-<TraderNodeDeprecation />
-
 ## What an RU is
 
 A request unit (RU) is the metric Chainstack uses to measure each request against our request-based services. Different requests consume different resources, so pricing is tied to RUs rather than raw call counts. What counts as a full or an archive request depends on your node type as well as the request itself — see [How your node type affects this](#how-your-node-type-affects-this).
@@ -22,20 +18,16 @@ See current service pricing on the [pricing page](https://chainstack.com/pricing
 
 ## How your node type affects this
 
-Node type decides whether requests are classified one by one or billed at a fixed class. Global Nodes classify each request; Trader Nodes bill every request according to the node's mode; Dedicated Nodes and the Unlimited Node add-on do not meter requests.
+Node type decides whether requests are metered. Global Nodes classify each request; Dedicated Nodes and the Unlimited Node add-on do not meter requests.
 
 [Extended](/docs/extended-nodes) Global Nodes are billed exactly like Full nodes — the extra history carries no request-unit change.
 
 | Node type | Billing |
 | --- | --- |
 | [Global Node](/docs/global-elastic-node) | Each request is classified on its own. Full requests are 1 RU and archive requests are 2 RUs, by the per-protocol rules on this page. Debug and trace requests are 2 RUs. |
-| [Trader Node](/docs/trader-node), full mode | Every request is 1 RU, including debug and trace methods where the node offers them. Archive requests are not served: a state query for a block outside the node's retained window returns `-32000` with the message `missing trie node`. See [EVM node returns "Missing trie node"](/docs/evm-node-returns-missing-trie-node). |
-| [Trader Node](/docs/trader-node), archive mode | Every request is 2 RUs, including requests for the latest block, requests with no block parameter, and each WebSocket subscription notification. The per-protocol full-versus-archive rules do not apply. |
 | [Dedicated Node](/docs/dedicated-node) | Not metered per request. Billed monthly for the node's compute and storage. |
 | [Unlimited Node](/docs/unlimited-node) add-on | Not metered per request. A flat monthly fee tied to an RPS tier. |
 | [Blockbook](/docs/blockbook) add-on | Each REST request, WebSocket request, and WebSocket notification on the Blockbook endpoints is 1 RU, on top of the Blockbook tier's monthly fee. On a node with the Unlimited Node add-on, Blockbook requests aren't metered. |
-
-The archive Trader Node rule applies on every protocol that offers Trader Nodes in archive mode, including protocols with their own full-versus-archive boundaries such as Aptos. Which regions offer each mode is listed in [Available clouds, regions, and locations](/docs/nodes-clouds-regions-and-locations).
 
 ## Full vs archive by protocol
 
@@ -48,13 +40,13 @@ For each protocol, here's what counts as a **full request (1 RU)** and what coun
 | TON | Most requests are **full**. `getTransactions`, `getTransactionsStd`, and the v4 account transaction routes are always **archive**; block/seqno methods are **archive** when the requested seqno is 128 or more behind the tip. See [TON method scope](#ton-method-scope). |
 | Aptos | Most requests are **full**. `/v1/accounts/{address}/transactions` is always **archive**; block-height methods are **archive** when the requested height is more than 128 behind the tip, and ledger-version methods when the requested version is more than 256 behind. See [Aptos method scope](#aptos-method-scope) below. |
 | Starknet | Most requests are **full**. Trace methods are always **2 RUs**; block-scoped methods are **archive** when the requested block is more than 128 behind the tip. See [Starknet method scope](#starknet-method-scope) below. |
-| Polkadot | Most requests are **full**. Sidecar trace endpoints are always **2 RUs**; `chain_getBlockHash` and block-scoped Sidecar endpoints are **archive** when the requested block is more than 128 behind the tip. See [Polkadot method scope](#polkadot-method-scope) below. |
+| Polkadot | Most requests are **full**. `chain_getBlockHash` and block-scoped REST API endpoints are **archive** when the requested block is more than 128 behind the tip. See [Polkadot method scope](#polkadot-method-scope) below. |
 | Sui | No archive split — every gRPC and GraphQL request is billed as **full**. For the history window, see [Checkpoint retention](/docs/sui-grpc-endpoint#checkpoint-retention) |
 | Bitcoin, Zcash, TRON, opBNB, XRP Ledger, Stellar | No archive split — every request is billed as full |
 
 ## Always 2 RUs
 
-On Global Nodes and archive Trader Nodes, these EVM methods are billed at 2 RUs regardless of block age. On a full Trader Node every request is 1 RU, including these methods.
+On Global Nodes, these EVM methods are billed at 2 RUs regardless of block age.
 
 - All `debug_*`, `trace_*`, and `arbtrace_*` methods — including `debug_traceTransaction`, `debug_traceBlockByNumber`, and `trace_block`.
 - `eth_callMany`
@@ -89,6 +81,23 @@ The block-age rule in the [table above](#full-vs-archive-by-protocol) applies to
 For `eth_getLogs` and `eth_newFilter`, the block evaluated for billing is `fromBlock` if set, otherwise `toBlock` if set, otherwise `latest`. For example, `eth_getLogs({fromBlock: 1, toBlock: latest})` bills as archive because `fromBlock` is far below the tip — even though the range extends to `latest`. The Developer plan doesn't include archive data, so the same request returns `-32002` there. See [Block range and archive errors](/docs/understanding-eth-getlogs-limitations#block-range-and-archive-errors).
 
 All other EVM methods are billed as full (1 RU) regardless of the block they target.
+
+## How eth_getLogs is billed on Ethereum Mainnet
+
+On Ethereum Mainnet, a successful `eth_getLogs` request costs request units by the width of its block range. The range counts `toBlock − fromBlock + 1` blocks, and an omitted `toBlock` counts as `latest`. Set `fromBlock`: without it, the [block range cap](/docs/limits#evm-range-limits) counts the range from block 0 and the request fails. The [block-age rule](#full-vs-archive-by-protocol) decides whether the request is full or archive.
+
+| Blocks in the range | Full | Archive |
+| --- | --- | --- |
+| 1–10,000 | 1 RU | 2 RUs |
+| 10,001–20,000 | 2 RUs | 4 RUs |
+| Each further 10,000 blocks, up to 100,000 | +1 RU | +2 RUs |
+| 100,001–200,000 | 20 RUs | 40 RUs |
+| Each further 100,000 blocks, up to 1,000,000 | +10 RUs | +20 RUs |
+| More than 1,000,000 | 100 RUs | 200 RUs |
+
+A range of 10,001 blocks costs 2 RUs, so to pay 1 RU per request, keep `toBlock − fromBlock` at 9,999 or less.
+
+A request with a `blockHash` filter and a request that returns an error cost 1 RU, or 2 RUs if archive. For the range caps, see [EVM range limits](/docs/limits#evm-range-limits).
 
 ## Solana method scope
 
@@ -239,30 +248,23 @@ All other [Starknet methods](/docs/starknet-methods) are billed as full (1 RU) r
 
 ## Polkadot method scope
 
-Polkadot is served over two transports — the Substrate node JSON-RPC and the [Sidecar](https://github.com/paritytech/substrate-api-sidecar) REST API. Both are billed as full (1 RU) by default. Three cases are billed at 2 RUs.
-
-**Always 2 RUs** — these Sidecar trace endpoints are billed at the trace rate (2 RUs) regardless of block age, the same as the EVM `debug_*`/`trace_*` rule:
-
-- `/experimental/blocks/head/traces`
-- `/experimental/blocks/{number}/traces`
-- `/experimental/blocks/{number}/traces/operations`
-- `/experimental/blocks/head/traces/operations`
+Polkadot is served over two transports — the Substrate node JSON-RPC and the [Polkadot REST API](/docs/polkadot-tooling#polkadot-rest-api). Both are billed as full (1 RU) by default. Two cases are billed at 2 RUs.
 
 **Archive when targeting a historical block (JSON-RPC)** — billed as archive (2 RUs) when the requested block is more than 128 behind the chain tip, and full (1 RU) otherwise (recent block, or no block parameter):
 
 - `chain_getBlockHash`
 
-**Archive when targeting a historical block (Sidecar REST)** — a Sidecar request that reads a historical block is billed as archive (2 RUs) when that block is more than 128 behind the chain tip, and full (1 RU) otherwise (recent block, the chain head, or no block specified). The block is taken from the path on these endpoints:
+**Archive when targeting a historical block (REST API)** — a REST API request that reads a historical block is billed as archive (2 RUs) when that block is more than 128 behind the chain tip, and full (1 RU) otherwise (recent block, the chain head, or no block specified). The block is taken from the path on these endpoints:
 
-- `/blocks/{number}`
-- `/blocks/{number}/header`
-- `/blocks/{blockId}/extrinsics/{extrinsicIndex}`
-- `/blocks/{blockId}/extrinsics-raw`
-- `/blocks/{blockId}/para-inclusions`
+- `/v1/blocks/{number}`
+- `/v1/blocks/{number}/header`
+- `/v1/blocks/{blockId}/extrinsics/{extrinsicIndex}`
+- `/v1/blocks/{blockId}/extrinsics-raw`
+- `/v1/blocks/{blockId}/para-inclusions`
 
-…or from the `at` query parameter on any other Sidecar endpoint.
+…or from the `at` query parameter on any other REST API endpoint.
 
-All other Polkadot methods and Sidecar endpoints — including requests that target the chain head or omit a block — are billed as full (1 RU).
+All other Polkadot methods and REST API endpoints — including requests that target the chain head or omit a block — are billed as full (1 RU).
 
 ## HTTP requests vs WebSocket subscriptions
 

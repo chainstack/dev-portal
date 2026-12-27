@@ -1,0 +1,412 @@
+---
+title: "WebSocket subscriptions | Hyperliquid HyperCore"
+description: "Stream HyperCore trades, order books, prices, fills, and account state over the Hyperliquid WebSocket API: every feed, message formats, compressed feeds, limits, and errors."
+---
+
+HyperCore streams market and account data over one WebSocket endpoint. You open a connection, send a `subscribe` message for each feed you want, and the server pushes updates until you unsubscribe or disconnect.
+
+<Info>
+Only the public Hyperliquid API serves these feeds, because Hyperliquid's node software doesn't support them. A Chainstack endpoint accepts the connection but sends no HyperCore data.
+</Info>
+
+| Network | WebSocket endpoint |
+| --- | --- |
+| Mainnet | `wss://api.hyperliquid.xyz/ws` |
+| Testnet | `wss://api.hyperliquid-testnet.xyz/ws` |
+
+To stream HyperEVM blocks and logs from your Chainstack node, use [`eth_subscribe`](/reference/hyperliquid-evm-eth-subscribe-newheads) on the `/evm` path.
+
+## Subscribe to a feed
+
+Send a JSON message with the method `subscribe` and a `subscription` object that names the feed:
+
+```json
+{ "method": "subscribe", "subscription": { "type": "bbo", "coin": "BTC" } }
+```
+
+The server confirms with a `subscriptionResponse` message, which repeats the subscription and fills in the optional parameters you left out:
+
+```json
+{
+  "channel": "subscriptionResponse",
+  "data": { "method": "subscribe", "subscription": { "type": "bbo", "coin": "BTC" } }
+}
+```
+
+Each update then names its feed in `channel` and carries the content in `data`:
+
+```json
+{
+  "channel": "bbo",
+  "data": {
+    "coin": "BTC",
+    "time": 1798020412729,
+    "bbo": [
+      { "px": "47202.0", "sz": "4.37644", "n": 17 },
+      { "px": "47203.0", "sz": "9.85649", "n": 45 }
+    ]
+  }
+}
+```
+
+To stop a feed, send the same `subscription` object with the method `unsubscribe`. Other feeds on the connection continue.
+
+### Coin names
+
+The `coin` value is case-sensitive and depends on the market:
+
+- Perpetuals: the name from [`meta`](/reference/hyperliquid-info-meta), for example `BTC`
+- HIP-3 perpetuals: the DEX name and the coin, for example `xyz:NVDA`
+- Spot: `@` and the pair's index from [`spotMeta`](/reference/hyperliquid-info-spotmeta), for example `@107` for HYPE/USDC. `PURR/USDC` keeps its name
+- Outcome markets: `#` and the [outcome encoding](/docs/hyperliquid-hip4-outcome-markets-trading)
+
+## Example: stream trades
+
+The program subscribes to BTC trades, sends a heartbeat, and reconnects after a drop. The Python version needs `pip install websockets`. The Node.js version needs Node.js 22 or later, which has a built-in WebSocket client.
+
+<CodeGroup>
+
+```python stream.py
+import asyncio
+import json
+
+import websockets
+
+WS_URL = "wss://api.hyperliquid.xyz/ws"
+SUBSCRIPTIONS = [{"type": "trades", "coin": "BTC"}]
+
+
+async def heartbeat(ws):
+    # The server closes a connection after 60 seconds without a message
+    while True:
+        await asyncio.sleep(30)
+        await ws.send(json.dumps({"method": "ping"}))
+
+
+async def main():
+    async for ws in websockets.connect(WS_URL, max_size=None):
+        pinger = asyncio.create_task(heartbeat(ws))
+        try:
+            for subscription in SUBSCRIPTIONS:
+                await ws.send(json.dumps({"method": "subscribe", "subscription": subscription}))
+            async for raw in ws:
+                message = json.loads(raw)
+                if message["channel"] == "trades":
+                    for trade in message["data"]:
+                        print(trade["coin"], trade["side"], trade["px"], trade["sz"])
+                elif message["channel"] == "error":
+                    print("Error:", message["data"])
+        except websockets.ConnectionClosed:
+            print("Disconnected, reconnecting")
+        finally:
+            pinger.cancel()
+        await asyncio.sleep(3)  # Stay under 30 new connections per minute
+
+
+asyncio.run(main())
+```
+
+```javascript stream.mjs
+const WS_URL = "wss://api.hyperliquid.xyz/ws";
+const SUBSCRIPTIONS = [{ type: "trades", coin: "BTC" }];
+
+function connect() {
+  const ws = new WebSocket(WS_URL);
+  let pinger;
+
+  ws.onopen = () => {
+    for (const subscription of SUBSCRIPTIONS) {
+      ws.send(JSON.stringify({ method: "subscribe", subscription }));
+    }
+    // The server closes a connection after 60 seconds without a message
+    pinger = setInterval(() => ws.send(JSON.stringify({ method: "ping" })), 30_000);
+  };
+
+  ws.onmessage = (event) => {
+    const { channel, data } = JSON.parse(event.data);
+    if (channel === "trades") {
+      for (const trade of data) console.log(trade.coin, trade.side, trade.px, trade.sz);
+    } else if (channel === "error") {
+      console.error("Error:", data);
+    }
+  };
+
+  ws.onclose = () => {
+    clearInterval(pinger);
+    console.log("Disconnected, reconnecting");
+    setTimeout(connect, 3_000); // Stay under 30 new connections per minute
+  };
+}
+
+connect();
+```
+
+</CodeGroup>
+
+In a trade, `side` is the taker's side: `B` for a buy and `A` for a sell. The first `trades` message holds recent trades from before you subscribed, so check `time` if you only want new ones.
+
+## Market data feeds
+
+Market data feeds need no account address. The update intervals are typical values and vary with load.
+
+| `type` | Parameters | What you receive | Updates |
+| --- | --- | --- | --- |
+| `trades` | `coin` | Trades with price, size, taker side, and the buyer and seller addresses | On each trade |
+| `bbo` | `coin` | Best bid and ask | When either changes in a block |
+| `l2` | `c`; optional `s`, `m` | Order book, 20 levels per side: a snapshot, then [compressed](#decode-compressed-feeds) changes | About every 0.5 seconds |
+| `l2Book` | `coin`; optional `nSigFigs`, `mantissa`, `fast` | Full order book snapshots, 20 levels per side, or 5 with `fast: true` | Up to tens of seconds apart, or about every 0.5 seconds with `fast: true` |
+| `candle` | `coin`, `interval` | The current candle | While the coin trades |
+| `activeAssetCtx` | `coin` | Mark, mid, and oracle price, funding, open interest, and volume of one coin. Spot coins arrive on the `activeSpotAssetCtx` channel | About every second |
+| `fastAssetCtxs` | None | Mark and mid prices of every coin, [compressed](#decode-compressed-feeds) | About every second |
+| `pac` | None | Asset contexts of every perpetual on every DEX, [compressed](#decode-compressed-feeds) | About every 5 seconds |
+| `sac` | None | Asset contexts of every spot coin, [compressed](#decode-compressed-feeds) | About every 5 seconds |
+| `outcomeMetaUpdates` | None | New, updated, and settled outcome markets and questions | On each change |
+
+The `candle` intervals are `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, and `1M`.
+
+Hyperliquid deprecated two feeds:
+
+- `allMids` — use `fastAssetCtxs`.
+- `allDexsAssetCtxs` — use `pac`.
+
+### Which order book feed to use
+
+Use `l2` for a live order book, and `bbo` if you need only the best prices. Plain `l2Book` is too slow for trading, because its snapshots can be tens of seconds apart.
+
+| You need | Use |
+| --- | --- |
+| Best bid and ask | `bbo` |
+| 5 levels, with no decoding | `l2Book` with `fast: true` |
+| 20 levels, live | `l2` |
+| An occasional full snapshot | `l2Book` |
+
+To group price levels, set the number of significant figures: `nSigFigs` on `l2Book` or `s` on `l2`. With 5 significant figures, you can also set `mantissa` or `m` to 2 or 5.
+
+## Account feeds
+
+Account feeds take a `user` parameter and need no signature, because HyperCore account data is public. Pass the address of the master account or sub-account. The address of an agent wallet returns empty results.
+
+| `type` | Other parameters | What you receive | First message |
+| --- | --- | --- | --- |
+| `orderUpdates` | None | Order status changes | The next change |
+| `userEvents` | None | Fills, funding payments, liquidations, and cancels the user didn't make. Arrives on the `user` channel | The next event |
+| `userFills` | Optional `aggregateByTime` | Fills | Snapshot |
+| `userFundings` | None | Hourly funding payments | Snapshot |
+| `userNonFundingLedgerUpdates` | None | Deposits, withdrawals, transfers, and liquidations | Snapshot |
+| `userTwapSliceFills` | None | Fills of TWAP suborders | Snapshot |
+| `userTwapHistory` | None | TWAP status changes | Snapshot |
+| `twapStates` | Optional `dex` | Running TWAP orders | Current state |
+| `openOrders` | Optional `dex` | Open orders | Current state |
+| `clearinghouseState` | Optional `dex` | Perpetual positions and margin on one DEX | Current state |
+| `allDexsClearinghouseState` | None | Perpetual positions and margin on every DEX | Current state |
+| `spotState` | None | Spot balances | Current state |
+| `activeAssetData` | `coin` | Leverage and maximum trade size for one perpetual | Current state |
+| `webData3` | None | Combined account data for frontends | Current state |
+| `notification` | None | Notifications for the user | The next notification |
+
+The feeds behave in two ways after the first message:
+
+- Snapshot feeds send past records with `isSnapshot: true`, then only new records. After a reconnect, the snapshot repeats records you may already have, so skip duplicates.
+- Current state feeds resend the full state every few seconds, even when nothing changed.
+
+`dex` is the name of a HIP-3 perpetual DEX. Without it, you get the first perpetual DEX, which Hyperliquid runs.
+
+## Decode compressed feeds
+
+`fastAssetCtxs`, `pac`, `sac`, and the changes in `l2` arrive as a base64 string that holds raw DEFLATE data. Decode the base64, decompress with a raw DEFLATE decoder, and parse the result as JSON. A zlib or gzip decoder fails, because the data has no header.
+
+The program keeps the mid price of every coin up to date. The first `fastAssetCtxs` message holds every coin. Later messages hold only what changed, so merge them into the state you have.
+
+<CodeGroup>
+
+```python prices.py
+import asyncio
+import base64
+import json
+import zlib
+
+import websockets
+
+
+def decode(data):
+    # wbits=-15 selects raw DEFLATE, without a zlib header
+    return json.loads(zlib.decompress(base64.b64decode(data), wbits=-15))
+
+
+async def main():
+    prices = {}
+    async with websockets.connect("wss://api.hyperliquid.xyz/ws", max_size=None) as ws:
+        await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "fastAssetCtxs"}}))
+        async for raw in ws:
+            message = json.loads(raw)
+            if message["channel"] != "fastAssetCtxs":
+                continue
+            for coin, changes in decode(message["data"]).items():
+                prices.setdefault(coin, {}).update(changes)
+            print(len(prices), "coins, BTC mid", prices["BTC"]["midPx"])
+
+
+asyncio.run(main())
+```
+
+```javascript prices.mjs
+import { inflateRawSync } from "node:zlib";
+
+// inflateRawSync reads raw DEFLATE, without a zlib header
+const decode = (data) => JSON.parse(inflateRawSync(Buffer.from(data, "base64")).toString());
+
+const prices = {};
+const ws = new WebSocket("wss://api.hyperliquid.xyz/ws");
+
+ws.onopen = () =>
+  ws.send(JSON.stringify({ method: "subscribe", subscription: { type: "fastAssetCtxs" } }));
+
+ws.onmessage = (event) => {
+  const { channel, data } = JSON.parse(event.data);
+  if (channel !== "fastAssetCtxs") return;
+  for (const [coin, changes] of Object.entries(decode(data))) {
+    prices[coin] = { ...prices[coin], ...changes };
+  }
+  console.log(Object.keys(prices).length, "coins, BTC mid", prices.BTC.midPx);
+};
+```
+
+</CodeGroup>
+
+`sac` merges the same way. `pac` is a list of `[dex, contexts]` pairs, where each context sits at the coin's position in that DEX's `universe` in [`meta`](/reference/hyperliquid-info-meta) and an unchanged coin is an empty object.
+
+### Rebuild the order book from l2
+
+An `l2` message holds one of three keys:
+
+- `s` — a full snapshot in the `l2Book` format. The first message is always a snapshot.
+- `c` — compressed changes.
+- `u` — the same changes, not compressed.
+
+The changes have four fields, and both lists hold bids first and asks second:
+
+- `c` — the coin.
+- `t` — the block time in milliseconds.
+- `r` — the positions of the removed levels in your previous book.
+- `l` — the new or changed levels, as price `p` and size `s`.
+
+Remove the levels in `r` first, because the positions refer to the book before the update. Then add or replace the levels in `l` by price:
+
+```python book.py
+import asyncio
+import base64
+import json
+import zlib
+from decimal import Decimal
+
+import websockets
+
+
+def decode(data):
+    return json.loads(zlib.decompress(base64.b64decode(data), wbits=-15))
+
+
+def apply_changes(book, changes):
+    for side in (0, 1):  # 0 = bids, 1 = asks
+        removed = set(changes["r"][side])
+        levels = {px: sz for i, (px, sz) in enumerate(book[side]) if i not in removed}
+        for level in changes["l"][side]:
+            levels[level["p"]] = level["s"]
+        # Bids run from the highest price down, asks from the lowest price up
+        book[side] = sorted(levels.items(), key=lambda x: Decimal(x[0]), reverse=side == 0)
+
+
+async def main():
+    book = [[], []]
+    async with websockets.connect("wss://api.hyperliquid.xyz/ws", max_size=None) as ws:
+        await ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "l2", "c": "BTC"}}))
+        async for raw in ws:
+            message = json.loads(raw)
+            if message["channel"] != "l2":
+                continue
+            data = message["data"]
+            if "s" in data:
+                book = [[(x["px"], x["sz"]) for x in side] for side in data["s"]["levels"]]
+            else:
+                apply_changes(book, data["u"] if "u" in data else decode(data["c"]))
+            print("bid", *book[0][0], "ask", *book[1][0])
+
+
+asyncio.run(main())
+```
+
+After a reconnect, drop the old book and start from the new snapshot.
+
+## Keep the connection open
+
+The server closes a connection when it has sent nothing on it for 60 seconds. Quiet feeds cause such drops, for example `orderUpdates` for an account that isn't trading. Send a ping at least every 50 seconds:
+
+```json
+{ "method": "ping" }
+```
+
+The server answers with a message that resets the timer:
+
+```json
+{ "channel": "pong" }
+```
+
+A WebSocket library's built-in pings are protocol frames, not this message, so send the JSON message yourself.
+
+## Errors and dropped connections
+
+A malformed request returns a message on the `error` channel, and the connection stays open. A valid request for a coin or DEX that doesn't exist closes the connection without an error message, and every other feed on that connection stops with it.
+
+| What you see | Cause and fix |
+| --- | --- |
+| Connection drops right after you subscribe | The `coin` or `dex` doesn't exist. Check the spelling and the case: `btc` fails and `BTC` works. |
+| Connection drops after 60 seconds | The feed was quiet. Send a ping. |
+| `Error parsing JSON into valid websocket request` | An unknown `type`, a missing parameter, an unsupported `interval`, or an address that isn't 42 characters long. |
+| `Already subscribed` | The connection already has this subscription. |
+| `Already unsubscribed` | The connection doesn't have this subscription. |
+| Subscription confirmed, but no data | Nothing has happened yet on an event feed, or `user` is an agent wallet. |
+| No confirmation at all | The connection goes to a Chainstack endpoint. Use the public Hyperliquid API. |
+
+Because one wrong coin name stops every feed on the connection, check coin names against `meta` and `spotMeta` before you subscribe.
+
+## Limits
+
+The public Hyperliquid API applies these limits per IP address:
+
+| Limit | Value |
+| --- | --- |
+| Open connections | 10 |
+| New connections per minute | 30 |
+| Subscriptions across all connections | 1,000 |
+| Different users across account feeds | 10 |
+| Messages sent to Hyperliquid per minute | 2,000 |
+| Unanswered `post` requests | 100 |
+
+For the limits on `/info` and `/exchange`, see [Public infrastructure rate limiting](/docs/hyperliquid-infrastructure-faq#public-infrastructure-rate-limiting).
+
+## Send requests over the same connection
+
+The WebSocket also takes the requests you would send to `/info` and `/exchange`. Wrap the request body in a `post` message, with the type `info` for queries or `action` for signed actions, and set an `id` to match the answer to the request:
+
+```json
+{
+  "method": "post",
+  "id": 7,
+  "request": { "type": "info", "payload": { "type": "l2Book", "coin": "HYPE" } }
+}
+```
+
+The answer arrives on the `post` channel with the same `id`. If the request fails, the response type is `error`. A request the server can't parse, such as one with an unknown query type, returns a message on the `error` channel without the `id`.
+
+## SDK support
+
+- Python — [hyperliquid-python-sdk](https://github.com/hyperliquid-dex/hyperliquid-python-sdk) sends the pings for you. Its typed subscriptions don't include the compressed feeds.
+- TypeScript — [@nktkas/hyperliquid](/docs/hyperliquid-typescript-sdk-nktkas) covers most feeds and decodes `fastAssetCtxs`. It has no methods for `l2`, `pac`, and `sac`.
+
+## Related resources
+
+- [Build a copy trading bot](/docs/hyperliquid-copy-trading-websocket) — follow another account's orders with `orderUpdates` and `userEvents`
+- [TWAP orders](/docs/hyperliquid-twap-orders) — track TWAP progress with the TWAP feeds
+- [HIP-4 outcome markets](/docs/hyperliquid-hip4-outcome-markets-trading) — trade the markets behind `outcomeMetaUpdates`
+- [Hyperliquid methods](/docs/hyperliquid-methods) — see which methods Chainstack serves
+- [Hyperliquid's WebSocket documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions) — type definitions of every message

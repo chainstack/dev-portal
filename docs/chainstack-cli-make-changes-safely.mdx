@@ -1,0 +1,71 @@
+---
+title: "Make changes safely with the CLI"
+description: "How the Chainstack CLI keeps changes safe when a coding agent, a script, or a CI job runs them: dry runs, confirmations, duplicate checks, safe re-runs, and writes whose result is unknown."
+---
+
+An API key acts for your whole organization, so anything that holds the key — a coding agent, a script, or a CI job — can create and delete any node. The Chainstack CLI is built so those changes can run non-interactively without surprises: every change can be previewed with `--dry-run`, deletes need an explicit flag outside a terminal, a create refuses a name already in use, and a change whose result is unknown says so instead of being retried. These rules apply to every write — `create`, `update`, and `delete`.
+
+## How to preview a change
+
+`--dry-run` runs the command's read-only checks and prints the request it would send and the organization it would change, without sending the change. It exits with the code the change would have, so a script or an agent can check a plan before running it for real.
+
+```bash
+chainstack nodes create --name my-node --project PR-123-456-789 \
+  --network ethereum-mainnet --dry-run
+```
+
+Before any request, the CLI also checks what you typed:
+
+- A node or project name has at most 255 characters and at least one visible character.
+- An ID has only letters, digits, and `-`.
+- An access rule's value fits its type: one IP address for an `ip` rule; a host name, `*.` and a host name, or `*` for an `origin` rule. `create` checks the value before any request; `update --value` checks it after reading the rule.
+
+## How deletes and deactivations are confirmed
+
+A delete, and deactivating an access rule, ask for confirmation in a terminal. Outside a terminal — when an agent, a script, or a CI job runs the command — they need `--yes`, and fail without it, so a delete never happens by accident.
+
+Deleting a node that wasn't created with an API key — one created on the Chainstack console, or one with no recorded creator — also needs `--allow-console-created` with `--yes` or outside a terminal. Without it, the delete fails with code `protected`. Nodes created with an API key, by the CLI, a script, or the [Chainstack MCP server](/docs/chainstack-mcp-server), are deleted as usual.
+
+## How duplicates are handled
+
+A create refuses a name already in use — a node's name in its project, a project's name, or an access rule's value on its node — with code `duplicate` and the existing resource's ID in `resource_id`. A rename refuses one too.
+
+- `--reuse-existing` returns the existing resource instead of creating one, so running the same create again — after a timeout, or in a re-run CI job — is safe. `nodes create` returns a node only if the node runs on the network you asked for; a node with that name on another network is refused as a duplicate.
+- `--allow-duplicate` creates a second one anyway.
+
+Give each task its own name. The check doesn't cover two creates of the same name at the same moment: both can pass the check.
+
+## What happens when the result of a change is unknown
+
+A write can be sent and get no full answer — no answer in time (2 minutes for a node or project create, 30 seconds for other writes), a dropped connection, or a server error. The CLI never retries a write on its own. For a node or project create, the CLI looks for the new resource by name for up to 2 more minutes; `nodes create --allow-duplicate` doesn't look:
+
+- With `--reuse-existing`, a resource the CLI finds by that name is returned, and the command exits `0`.
+- Otherwise the command exits `2` with `"outcome": "unknown"`, a message saying what the CLI found, and a `hint` naming the command that shows whether the change was made.
+
+Check before running the write again. When the error says it isn't known whether the resource was made, wait a few minutes before checking: the API can take minutes to finish a create. Ctrl-C during a write exits `130` with the same outcome. The error fields and exit codes are in [CLI output and errors](/docs/chainstack-cli-output-and-errors).
+
+## How to create, test, and delete a node in CI
+
+A CI job, or a coding agent working the same way, can create a node, test against the node, and delete the node even when the test fails:
+
+```bash
+set -euo pipefail
+export CHAINSTACK_API_KEY="$CHAINSTACK_API_KEY_SECRET"
+NAME="ci-$GITHUB_RUN_ID" PROJECT=PR-123-456-789
+
+# Delete by exact name, so a node is cleaned up even if its create failed after the API made it
+cleanup() {
+  for id in $(chainstack nodes list --project "$PROJECT" --name "$NAME" --json --fields id,name |
+    jq -r --arg n "$NAME" '.items[] | select(.name == $n) | .id'); do
+    chainstack nodes delete "$id" --yes
+  done
+}
+trap cleanup EXIT
+
+ID=$(chainstack nodes create --name "$NAME" --project "$PROJECT" \
+  --network ethereum-sepolia-testnet --wait --reuse-existing --json --fields id | jq -r .id)
+ENDPOINT=$(chainstack nodes get "$ID" --show-credentials --fields https_endpoint --json | jq -r .https_endpoint)
+npm test -- --rpc "$ENDPOINT"
+```
+
+Name the node after the CI run, so separate runs don't collide. The cleanup is set before the create, so it runs even if the create fails, and it deletes by name, so a node the API made before a `--wait` timeout is deleted too. If a run dies before its cleanup can run, `--reuse-existing` lets a re-run of the same job pick up that node instead of failing on the duplicate name.

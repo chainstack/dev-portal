@@ -8,7 +8,7 @@ CoreWriter is the bridge that lets a HyperEVM smart contract act on HyperCore. Y
 <Info>
 **Prerequisites**
 
-- [Foundry](https://book.getfoundry.sh/getting-started/installation) installed (`forge` and `cast`)
+- [Foundry](https://www.getfoundry.sh/introduction/installation) installed (`forge` and `cast`)
 - A [reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) from Chainstack ([sign up for free](https://console.chainstack.com/))
 - A HyperEVM account funded with HYPE for gas
 - For the production path: [`hyper-evm-lib`](https://github.com/hyperliquid-dev/hyper-evm-lib) (`forge install hyperliquid-dev/hyper-evm-lib`)
@@ -54,7 +54,7 @@ In Solidity this is exactly `abi.encodePacked(uint8(1), uint24(actionId), abi.en
 
 ### Supported actions
 
-CoreWriter supports the following actions. The fields are ABI-encoded in the order shown. Action ID `14` is intentionally absent.
+CoreWriter supports the following actions, as listed in the official [CoreWriter action table](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/hyperevm/interacting-with-hypercore). The fields are ABI-encoded in the order shown. Action ID `14` is intentionally absent.
 
 | ID | Action | Fields | Solidity types |
 | --- | --- | --- | --- |
@@ -73,6 +73,7 @@ CoreWriter supports the following actions. The fields are ABI-encoded in the ord
 | 13 | Send asset | (destination, subAccount, sourceDex, destinationDex, token, wei) | (address, address, uint32, uint32, uint64, uint64) |
 | 15 | Borrow lend operation | (encodedOperation, token, wei) | (uint8, uint64, uint64) |
 | 16 | Set abstraction | (user, abstraction) | (address, uint8) |
+| 17 | Outcome operation | (encodedOperation, question, outcome, wei) | (uint8, uint32, uint32, uint64) |
 
 A few encoding conventions are easy to get wrong:
 
@@ -83,8 +84,11 @@ A few encoding conventions are easy to get wrong:
 - **Send asset** — if `subAccount` is not the zero address, the transfer comes from that sub-account. Use `uint32` max for `sourceDex` or `destinationDex` to mean spot.
 - **Borrow lend operation** — `encodedOperation` is `0` for Supply, `1` for Withdraw. A `wei` of `0` applies the operation maximally (for example, withdraw the full reserve balance).
 - **Set abstraction** — `abstraction` is `1` for disabled (standard), `2` for unifiedAccount, `3` for portfolioMargin. `user` can be the master user or a sub-account.
+- **Outcome operation** — `encodedOperation` is `0` for SplitOutcome, `1` for MergeOutcome, `2` for MergeQuestion, `3` for NegateOutcome. Set unused fields to `0`: SplitOutcome and MergeOutcome ignore `question`, MergeQuestion ignores `outcome`, and NegateOutcome uses both. HyperCore drops payloads with non-zero unused fields. `wei` must be a multiple of size, and a `wei` of `0` merges the maximal amount for the merge operations. See [HIP-4 outcome markets](/docs/hyperliquid-hip4-outcome-markets-trading#splitting-merging-and-negating-outcomes) for what each operation does.
 
 ## Encode an action yourself
+
+CoreWriter acts as the contract, so anyone who can call these functions controls the contract's HyperCore funds. Both example contracts let only the deployer call them; keep a check like this in your own contracts.
 
 The contract below wraps two actions—a USD class transfer (move USDC between the perp and spot wallets) and a limit order—and exposes a generic `sendRawAction` passthrough for any action you encode yourself. It depends on nothing but the CoreWriter interface.
 
@@ -100,9 +104,20 @@ contract CoreWriterCaller {
     ICoreWriter constant CORE_WRITER =
         ICoreWriter(0x3333333333333333333333333333333333333333);
 
+    address public immutable owner;
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
     // Action 7: move USDC between this contract's spot and perp balances.
     // ntl is the amount in perp units (USDC has 6 decimals on the perp side).
-    function usdClassTransfer(uint64 ntl, bool toPerp) external {
+    function usdClassTransfer(uint64 ntl, bool toPerp) external onlyOwner {
         bytes memory action =
             abi.encodePacked(uint8(1), uint24(7), abi.encode(ntl, toPerp));
         CORE_WRITER.sendRawAction(action);
@@ -119,7 +134,7 @@ contract CoreWriterCaller {
         bool reduceOnly,
         uint8 encodedTif,
         uint128 cloid
-    ) external {
+    ) external onlyOwner {
         bytes memory action = abi.encodePacked(
             uint8(1),
             uint24(1),
@@ -129,7 +144,10 @@ contract CoreWriterCaller {
     }
 
     // Escape hatch: send any action by ID with a pre-encoded payload.
-    function sendRawAction(uint24 actionId, bytes calldata payload) external {
+    function sendRawAction(uint24 actionId, bytes calldata payload)
+        external
+        onlyOwner
+    {
         CORE_WRITER.sendRawAction(abi.encodePacked(uint8(1), actionId, payload));
     }
 }
@@ -139,12 +157,13 @@ contract CoreWriterCaller {
 
 ## Use hyper-evm-lib in production
 
-Encoding actions by hand is useful for understanding the wire format, but most builders use [`hyper-evm-lib`](https://github.com/hyperliquid-dev/hyper-evm-lib)—an MIT-licensed, actively maintained Solidity library (under the `hyperliquid-dev` org) that wraps every CoreWriter action and read precompile with typed helpers, handles the EVM↔Core decimal conversions, and ships a Foundry test engine that simulates HyperCore locally so you can test contracts without deploying to testnet.
+Encoding actions by hand is useful for understanding the wire format, but most builders use [`hyper-evm-lib`](https://github.com/hyperliquid-dev/hyper-evm-lib)—an MIT-licensed, actively maintained Solidity library (under the `hyperliquid-dev` org) that wraps the CoreWriter actions and read precompiles with typed helpers, handles the EVM↔Core decimal conversions, and ships a Foundry test engine that simulates HyperCore locally so you can test contracts without deploying to testnet. The library has no helper for action 17 (outcome operation) yet; send that action through `sendRawAction` with your own encoding.
 
-Install it with Foundry:
+Install it with Foundry and add the remapping from the library's README:
 
 ```bash
 forge install hyperliquid-dev/hyper-evm-lib
+echo "@hyper-evm-lib=lib/hyper-evm-lib" >> remappings.txt
 ```
 
 The same two actions, plus an on-chain readiness check, with the library:
@@ -153,11 +172,22 @@ The same two actions, plus an on-chain readiness check, with the library:
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 
-import {CoreWriterLib} from "hyper-evm-lib/src/CoreWriterLib.sol";
-import {PrecompileLib} from "hyper-evm-lib/src/PrecompileLib.sol";
+import {CoreWriterLib} from "@hyper-evm-lib/src/CoreWriterLib.sol";
+import {PrecompileLib} from "@hyper-evm-lib/src/PrecompileLib.sol";
 
 contract TraderVault {
     using CoreWriterLib for *;
+
+    address public immutable owner;
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
 
     // Move USDC from spot to perp, then place a GTC limit order.
     // Call only after this contract's HyperCore account exists and holds USDC.
@@ -167,7 +197,7 @@ contract TraderVault {
         uint64 limitPx,
         uint64 sz,
         uint64 perpUsdc
-    ) external {
+    ) external onlyOwner {
         CoreWriterLib.transferUsdClass(perpUsdc, true); // spot -> perp
         CoreWriterLib.placeLimitOrder(asset, isBuy, limitPx, sz, false, 2, 0);
     }
@@ -179,7 +209,17 @@ contract TraderVault {
 }
 ```
 
-`CoreWriterLib` exposes named helpers for the full action set—`placeLimitOrder`, `transferUsdClass`, `spotSend`, `delegateToken`, `vaultTransfer`, `setAbstraction`, `bridgeToCore`, and more—each of which encodes the action exactly as the table above describes. `PrecompileLib` mirrors the read precompiles, including `coreUserExists` and `perpAssetInfo` (which returns `szDecimals`).
+`CoreWriterLib` exposes named helpers for actions 1 to 16—`placeLimitOrder`, `transferUsdClass`, `spotSend`, `delegateToken`, `vaultTransfer`, `setAbstraction`, `bridgeToCore`, and more—each of which encodes the action as described in [Supported actions](#supported-actions). `PrecompileLib` mirrors the read precompiles, including `coreUserExists` and `perpAssetInfo` (which returns `szDecimals`).
+
+### Test CoreWriter contracts locally
+
+A plain Anvil or Foundry fork can't test CoreWriter contracts: the read precompiles return empty data on a fork, and HyperCore never processes the actions that the forked CoreWriter receives. Use the CoreSimulator in hyper-evm-lib's test engine instead:
+
+1. In a Foundry test, fork HyperEVM with `vm.createSelectFork`, then call `CoreSimulatorLib.init()`. It replaces the precompiles and CoreWriter with simulated versions.
+2. Seed HyperCore state with helpers such as `forceAccountActivation`, `forceSpotBalance`, and `forcePerpBalance`.
+3. Call your contract, then `CoreSimulatorLib.nextBlock()` to process the queued CoreWriter actions and pending orders.
+
+The library's `test/BaseSimulatorTest.sol` and `test/unit-tests/CoreSimulatorTest.t.sol` show the full setup.
 
 ## Make sure your action lands
 
@@ -193,9 +233,11 @@ A CoreWriter action runs as the *contract's* HyperCore user, and that user must 
 Initializing the account with a HyperEVM-to-HyperCore transfer *in the same block* as the action does not work—the action is still rejected. Fund the contract's HyperCore account in an earlier block, then send actions.
 </Warning>
 
-Send a small amount of USDC to the contract's address on HyperCore in a separate, earlier transaction. You can confirm the account exists on-chain by calling the core-user-exists precompile at `0x0000000000000000000000000000000000000810` (`PrecompileLib.coreUserExists(address)` in `hyper-evm-lib`) before sending the action.
+Send more than 1 USDC to the contract's address on HyperCore in a separate, earlier transaction. The first transfer to a new account pays a [1 USDC activation fee](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/activation-gas-fee). You can confirm the account exists on-chain by calling the core-user-exists precompile at `0x0000000000000000000000000000000000000810` (`PrecompileLib.coreUserExists(address)` in `hyper-evm-lib`) before sending the action.
 
 ### Perp orders need USDC on the perp side
+
+This applies to accounts in standard mode. An account in unified account or portfolio margin mode has one balance, which `spotClearinghouseState` shows, and needs no transfer.
 
 Bridging USDC from HyperEVM lands it in the contract's **spot** balance. A perp limit order draws on the **perp** balance, so a freshly funded contract can hold plenty of USDC and still have its orders dropped. Move funds to the perp side first with a USD class transfer (action 7, `toPerp: true`)—that is why the `TraderVault` example calls `transferUsdClass(perpUsdc, true)` before `placeLimitOrder`.
 
@@ -207,9 +249,17 @@ Setting the account abstraction mode (action 16) is **not** required to place an
 
 `limitPx` and `sz` are scaled by 10^8, but they must also conform to the asset's tick and lot size. Sizes must be rounded to the asset's `szDecimals`: if `szDecimals` is `3`, then `1.001` is valid but `1.0001` is not. A size or price with too many decimals is rejected by HyperCore—again, silently. Read `szDecimals` from the perp-asset-info precompile at `0x000000000000000000000000000000000000080a` (`PrecompileLib.perpAssetInfo(asset).szDecimals`).
 
+### Meet the minimum order value
+
+HyperCore rejects perp orders worth less than \$10, except a reduce-only order that closes a position exactly.
+
+### Don't use a multi-sig user
+
+CoreWriter doesn't work for [multi-sig users](https://hyperliquid.gitbook.io/hyperliquid-docs/hypercore/multi-sig).
+
 ### Wait for the action to process
 
-Order actions are delayed on-chain by a few seconds (see [Action timing](#action-timing)). Do not check `openOrders` in the same block and conclude the order was dropped—give it at least one block confirmation first.
+Actions are delayed on-chain by up to a few seconds (see [Action timing](#action-timing)). Do not check `openOrders` in the same block and conclude the order was dropped—give it at least one block confirmation first.
 
 ## Deploy and call the contract
 
@@ -223,7 +273,7 @@ forge build
 
 ### Deploy through a Chainstack endpoint
 
-HyperEVM uses a [dual-block architecture](/docs/hyperliquid-development): fast 1-second small blocks with a 3M gas limit, and slow 1-minute big blocks with a 30M gas limit. The example contracts here deploy comfortably in small blocks. Larger contracts need big blocks, which you opt into with the HyperCore action `{"type": "evmUserModify", "usingBigBlocks": true}`. That is an `/exchange` action, so—unlike the deploy and contract calls, which use your Chainstack endpoint—it goes to Hyperliquid's public endpoint (`https://api.hyperliquid.xyz/exchange`); Chainstack does not serve `/exchange` (see [Hyperliquid methods](/docs/hyperliquid-methods)).
+HyperEVM uses a [dual-block architecture](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/hyperevm/dual-block-architecture): fast 1-second small blocks with a 3M gas limit, and slow 1-minute big blocks with a 30M gas limit. The example contracts here deploy comfortably in small blocks. Larger contracts need big blocks, which you opt into with the HyperCore action `{"type": "evmUserModify", "usingBigBlocks": true}`. `evmUserModify` is an `/exchange` action, so—unlike the deploy and contract calls, which use your Chainstack endpoint—it goes to Hyperliquid's public endpoint (`https://api.hyperliquid.xyz/exchange`); Chainstack does not serve `/exchange` (see [Hyperliquid methods](/docs/hyperliquid-methods)).
 
 Deploy with `forge create`, pointing at your Chainstack HyperEVM endpoint:
 
@@ -249,17 +299,17 @@ cast send YOUR_CONTRACT_ADDRESS \
   --private-key 0xYOUR_PRIVATE_KEY
 ```
 
-To place a limit buy for `0.1` units of asset `0` at a price of `1000`, with Gtc time-in-force and no client order ID:
+To place a post-only (Alo) limit buy for `0.001` units of asset `0` (BTC on mainnet) at a price of `30000`, with no client order ID. The price is illustrative and far below the market, so the order rests on the book or is rejected and never takes liquidity:
 
 ```bash
 cast send YOUR_CONTRACT_ADDRESS \
   "limitOrder(uint32,bool,uint64,uint64,bool,uint8,uint128)" \
-  0 true 100000000000 10000000 false 2 0 \
+  0 true 3000000000000 100000 false 1 0 \
   --rpc-url YOUR_CHAINSTACK_HYPERLIQUID_ENDPOINT \
   --private-key 0xYOUR_PRIVATE_KEY
 ```
 
-Here `100000000000` is `1000 * 10^8` (the price) and `10000000` is `0.1 * 10^8` (the size).
+Here `3000000000000` is `30000 * 10^8` (the price) and `100000` is `0.001 * 10^8` (the size).
 
 ## Action timing
 
@@ -270,7 +320,9 @@ CoreWriter actions are not applied the instant the EVM transaction lands. On an 
 3. EVM-to-Core transfers are processed.
 4. CoreWriter actions are processed.
 
-To prevent latency advantages from bypassing the L1 mempool, order actions and vault transfers sent through CoreWriter are delayed on-chain for a few seconds. This has no practical effect on user experience because the user already waits for at least one block confirmation. These delayed actions appear twice in the L1 explorer: first as an enqueuing, then as the HyperCore execution.
+To prevent latency advantages from bypassing the L1 mempool, actions sent through CoreWriter are delayed on-chain for up to a few seconds. This has no practical effect on user experience because the user already waits for at least one block confirmation. These delayed actions appear twice in the L1 explorer: first as an enqueuing, then as the HyperCore execution.
+
+Treat every CoreWriter action as one that can fail or arrive late, and handle both cases in your contract's own state.
 
 ## Verify the result
 
@@ -280,10 +332,11 @@ CoreWriter does not return a value to the caller—`sendRawAction` only emits a 
 - Read it on-chain through the HyperCore read precompiles at `0x0800` and above.
 - Watch the L1 explorer for the enqueuing and execution entries described above.
 
-If an action does not appear, work through [Make sure your action lands](#make-sure-your-action-lands): an uninitialized HyperCore account, funds on the wrong (spot vs perp) side, a size that violates `szDecimals`, or checking before the action delay elapses.
+If an action does not appear, work through [Make sure your action lands](#make-sure-your-action-lands): an uninitialized HyperCore account, funds on the wrong (spot vs perp) side, a size that violates `szDecimals`, an order below the minimum value, or checking before the action delay elapses.
 
 ## Next steps
 
 - Read the [Hyperliquid methods reference](/docs/hyperliquid-methods) for the full set of HyperCore actions and queries.
-- [Fork Hyperliquid EVM with Foundry](/docs/hyperliquid-forking-evm-foundry) to test CoreWriter calls against live state locally.
-- Explore [Hyperliquid smart contract development](/docs/hyperliquid-development) for the dual-block model and HyperEVM tooling.
+- Test CoreWriter contracts with hyper-evm-lib's CoreSimulator, as described in [Test CoreWriter contracts locally](#test-corewriter-contracts-locally). A plain [Foundry fork of HyperEVM](/docs/hyperliquid-forking-evm-foundry) covers EVM state only.
+- Read the official [dual-block architecture](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/hyperevm/dual-block-architecture) page for how small and big blocks work.
+- Explore the other [Mastering Hyperliquid](/docs/hyperliquid-development) guides.

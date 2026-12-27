@@ -1,0 +1,175 @@
+---
+title: "trailingStop | Hyperliquid exchange"
+openapi: /openapi/hyperliquid_node_api/hypercore_exchange/exchange_trailing_stop.json post /exchange
+description: "Places a trailing stop order on Hyperliquid, with a trigger price that follows the mark price by a percentage or a fixed distance. Served by the public Hyperliquid API."
+---
+
+<Info>
+You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as Hyperliquid's node software does not support it. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
+</Info>
+
+<Note>
+This endpoint requires signature authentication. See our comprehensive [Authentication via Signatures guide](/docs/hyperliquid-authentication-guide) for implementation details.
+</Note>
+
+Places a trailing stop order. The trigger price follows the mark price as it moves in your favor, and the order becomes a market order when the mark price reverses by the retracement you set.
+
+<Visibility for="humans">
+<Check>
+**Get your own node endpoint today**
+
+[Start for free](https://console.chainstack.com/) and get your app to production levels immediately. No credit card required.
+
+You can sign up with your GitHub, X, Google, or Microsoft account.
+</Check>
+</Visibility>
+
+## Parameters
+
+### Required parameters
+
+* `action` (object, required) — The action object containing:
+  * `type` (string) — `"trailingStop"`
+  * `asset` (number) — Asset ID. For perps on the default DEX, it is the index of the coin in the `universe` of [meta](/reference/hyperliquid-info-meta)
+  * `isBuy` (boolean) — `true` for a buy, or `false` for a sell
+  * `sz` (string) — Order size in units of the coin
+  * `reduceOnly` (boolean) — `true` if the order can only reduce a position
+  * `retracement` (object) — Reversal that triggers the order, as one of:
+    * `{"pct": "1.5%"}` — percentage of the best mark price
+    * `{"px": "500"}` — fixed price distance
+  * `activationPx` (string or null) — Mark price at which tracking starts, or `null` to start immediately
+* `nonce` (number, required) — Current timestamp in milliseconds
+* `signature` (object, required) — Signature of the action, made with the L1 action signing scheme. See [L1 action signing](/docs/hyperliquid-l1-action-signing)
+
+### Optional parameters
+
+* `vaultAddress` (string, optional) — Vault or sub-account address to trade for. If you set it, include it in the signature
+* `expiresAfter` (number, optional) — Timestamp in milliseconds after which Hyperliquid rejects the action. If you set it, include it in the signature
+
+## Trigger price
+
+The trigger price depends on the best mark price that the order has recorded since tracking started:
+
+| Side | Best mark price | Trigger with `px` | Trigger with `pct` |
+| --- | --- | --- | --- |
+| Sell | Highest | Highest − distance | Highest × (1 − percentage) |
+| Buy | Lowest | Lowest + distance | Lowest × (1 + percentage) |
+
+The trigger price moves only when the mark price sets a new best. For example, a sell with `{"px": "10"}` placed at a mark price of 100 triggers at 90. If the mark price rises to 120, the trigger price rises to 110 and stays there while the mark price falls back.
+
+## Returns
+
+Returns an object with the action status:
+
+* `status` — `"ok"` if Hyperliquid accepted the action, or `"err"` if it rejected it
+* `response` — Action result with the order ID in `data.oid`, or the error message if `status` is `"err"`
+
+## Example request
+
+<CodeGroup>
+
+```shell cURL
+curl -X POST https://api.hyperliquid.xyz/exchange \
+  -H "Content-Type: application/json" \
+  -d '{
+    "action": {
+      "type": "trailingStop",
+      "asset": 0,
+      "isBuy": false,
+      "sz": "0.001",
+      "reduceOnly": true,
+      "retracement": {
+        "pct": "1.5%"
+      },
+      "activationPx": null
+    },
+    "nonce": 1765300000000,
+    "signature": {...}
+  }'
+```
+
+```python Python (hyperliquid-python-sdk)
+from eth_account import Account
+from hyperliquid.exchange import Exchange
+from hyperliquid.utils import constants
+from hyperliquid.utils.signing import get_timestamp_ms, sign_l1_action
+
+wallet = Account.from_key("0x...")  # the account's or its agent's private key
+exchange = Exchange(wallet, constants.MAINNET_API_URL)
+
+# The SDK has no trailingStop helper, so sign the action and post it directly.
+nonce = get_timestamp_ms()
+# Sell 0.001 BTC when the mark price falls 1.5% from its high.
+action = {
+    "type": "trailingStop",
+    "asset": 0,
+    "isBuy": False,
+    "sz": "0.001",
+    "reduceOnly": True,
+    "retracement": {
+        "pct": "1.5%",
+    },
+    "activationPx": None,
+}
+signature = sign_l1_action(
+    wallet,
+    action,
+    None,  # vault address
+    nonce,
+    None,  # expires_after
+    exchange.base_url == constants.MAINNET_API_URL,
+)
+result = exchange._post_action(action, signature, nonce)
+print(result)
+```
+
+```typescript TypeScript (@nktkas/hyperliquid)
+import { signL1Action } from "@nktkas/hyperliquid/signing";
+import { privateKeyToAccount } from "viem/accounts";
+
+const wallet = privateKeyToAccount("0x..."); // the account's or its agent's private key
+
+// Sign the action and post it directly. Keep the fields in this order,
+// because the signature covers the serialized action.
+// Sell 0.001 BTC when the mark price falls 1.5% from its high.
+const action = {
+  type: "trailingStop",
+  asset: 0,
+  isBuy: false,
+  sz: "0.001",
+  reduceOnly: true,
+  retracement: {
+    pct: "1.5%",
+  },
+  activationPx: null,
+};
+const nonce = Date.now();
+const signature = await signL1Action({ wallet, action, nonce });
+
+const response = await fetch("https://api.hyperliquid.xyz/exchange", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ action, nonce, signature }),
+});
+console.log(await response.json());
+```
+
+</CodeGroup>
+
+## Response example
+
+```json
+{
+  "status": "ok",
+  "response": {
+    "type": "trailingStop",
+    "data": {
+      "oid": 77738308
+    }
+  }
+}
+```
+
+<Warning>
+Always ensure your system clock is synchronized. Nonce must be within a reasonable time window of the current server time or the request will be rejected.
+</Warning>

@@ -1,0 +1,388 @@
+---
+title: "Yellowstone gRPC quickstart"
+description: "Stream live Solana transactions over Yellowstone gRPC in Node.js, Python, Go, or Rust: enable the Geyser add-on, copy your x-token, and run your first subscription."
+---
+
+This quickstart takes you from a Solana node to a live Yellowstone gRPC stream. You enable the Yellowstone gRPC Geyser plugin, copy the endpoint credentials, and run a short program that prints every successful transaction that uses the Jupiter swap program, as Solana confirms it.
+
+Before you start, you need:
+
+- A [Chainstack account](https://console.chainstack.com) on the [Growth plan](https://chainstack.com/pricing/) or higher. The Yellowstone gRPC Geyser plugin is a paid add-on.
+- One of Node.js 20.18 or later, Python 3.10 or later, Go 1.26 or later, or Rust 1.89 or later.
+
+## Enable the add-on and get your x-token
+
+The Yellowstone gRPC Geyser plugin runs on Solana Mainnet and has its own endpoint, separate from the node's HTTPS and WSS endpoints.
+
+<Steps>
+  <Step title="Deploy a Solana node">
+    On Chainstack, deploy a [Global Node](/docs/global-elastic-node) on Solana Mainnet. Skip this step if you already have one.
+  </Step>
+  <Step title="Enable the add-on">
+    Open the node, select the **Add-ons** tab, and click **Enable** on the Yellowstone gRPC Geyser plugin. Select a tier in the **Install Add-on** dialog and click **Enable add-on**.
+  </Step>
+  <Step title="Copy the x-token">
+    Open the node's **Access and credentials** tab and copy the x-token from the **Yellowstone gRPC** section. Set it as an environment variable, which the examples on this page read:
+
+    ```bash
+    export X_TOKEN="YOUR_X_TOKEN"
+    ```
+  </Step>
+</Steps>
+
+The examples use the Global Node endpoint, `yellowstone-solana-mainnet.core.chainstack.com:443`. On a [Dedicated Node](/docs/dedicated-node), replace only the hostname with the one from the **Yellowstone gRPC** section, and keep the port and any `https://`.
+
+## Stream your first transactions
+
+Pick a language, install the client, save the program, and run it. Each program opens a stream, subscribes to Jupiter transactions, and prints the slot and signature of each one.
+
+<Tabs>
+  <Tab title="Node.js">
+    Install the [Yellowstone Node.js client](https://www.npmjs.com/package/@triton-one/yellowstone-grpc) in a new directory:
+
+    ```bash
+    npm init -y
+    npm install @triton-one/yellowstone-grpc bs58
+    ```
+
+    Save this program as `stream.mjs`:
+
+    ```js stream.mjs
+    import Client, { CommitmentLevel } from "@triton-one/yellowstone-grpc";
+    import bs58 from "bs58";
+
+    const ENDPOINT = "https://yellowstone-solana-mainnet.core.chainstack.com:443";
+    const JUPITER = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+
+    const client = new Client(ENDPOINT, process.env.X_TOKEN);
+    await client.connect();
+    await client.getVersion(); // fails here if the x-token is wrong
+
+    const stream = await client.subscribe();
+
+    stream.on("data", (update) => {
+      if (update.ping) {
+        // Reply so that the connection never looks idle
+        stream.write({ ping: { id: 1 } });
+      } else if (update.transaction) {
+        const { slot, transaction } = update.transaction;
+        console.log(slot, bs58.encode(transaction.signature));
+      }
+    });
+    stream.on("error", (error) => {
+      console.error(error);
+      process.exit(1);
+    });
+
+    stream.write({
+      transactions: {
+        jupiter: { accountInclude: [JUPITER], vote: false, failed: false },
+      },
+      commitment: CommitmentLevel.CONFIRMED,
+    });
+    ```
+
+    Run it:
+
+    ```bash
+    node stream.mjs
+    ```
+  </Tab>
+  <Tab title="Python">
+    Install the gRPC packages in a new directory, then generate the client from the Yellowstone proto files:
+
+    ```bash
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install grpcio grpcio-tools base58
+
+    curl -O https://raw.githubusercontent.com/rpcpool/yellowstone-grpc/master/yellowstone-grpc-proto/proto/geyser.proto
+    curl -O https://raw.githubusercontent.com/rpcpool/yellowstone-grpc/master/yellowstone-grpc-proto/proto/solana-storage.proto
+    python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. geyser.proto solana-storage.proto
+    ```
+
+    Save this program as `stream.py`:
+
+    ```python stream.py
+    import os
+    import queue
+
+    import base58
+    import grpc
+
+    import geyser_pb2
+    import geyser_pb2_grpc
+
+    ENDPOINT = "yellowstone-solana-mainnet.core.chainstack.com:443"
+    JUPITER = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
+
+    auth = grpc.metadata_call_credentials(
+        lambda context, callback: callback((("x-token", os.environ["X_TOKEN"]),), None)
+    )
+    creds = grpc.composite_channel_credentials(grpc.ssl_channel_credentials(), auth)
+
+    requests = queue.Queue()
+    requests.put(
+        geyser_pb2.SubscribeRequest(
+            transactions={
+                "jupiter": geyser_pb2.SubscribeRequestFilterTransactions(
+                    account_include=[JUPITER], vote=False, failed=False
+                )
+            },
+            commitment=geyser_pb2.CONFIRMED,
+        )
+    )
+
+    # Account and block updates can exceed the 4 MB default message size
+    options = [("grpc.max_receive_message_length", 64 * 1024 * 1024)]
+
+    with grpc.secure_channel(ENDPOINT, creds, options=options) as channel:
+        stub = geyser_pb2_grpc.GeyserStub(channel)
+        for update in stub.Subscribe(iter(requests.get, None)):
+            kind = update.WhichOneof("update_oneof")
+            if kind == "ping":
+                # Reply so that the connection never looks idle
+                requests.put(
+                    geyser_pb2.SubscribeRequest(ping=geyser_pb2.SubscribeRequestPing(id=1))
+                )
+            elif kind == "transaction":
+                tx = update.transaction
+                print(tx.slot, base58.b58encode(tx.transaction.signature).decode())
+    ```
+
+    Run it:
+
+    ```bash
+    python stream.py
+    ```
+  </Tab>
+  <Tab title="Go">
+    Create a module in a new directory:
+
+    ```bash
+    go mod init yellowstone-quickstart
+    ```
+
+    Save this program as `main.go`:
+
+    ```go main.go
+    package main
+
+    import (
+    	"context"
+    	"fmt"
+    	"log"
+    	"os"
+
+    	"github.com/mr-tron/base58"
+    	pb "github.com/rpcpool/yellowstone-grpc/examples/golang/proto"
+    	"google.golang.org/grpc"
+    	"google.golang.org/grpc/credentials"
+    	"google.golang.org/grpc/metadata"
+    )
+
+    const (
+    	endpoint = "yellowstone-solana-mainnet.core.chainstack.com:443"
+    	jupiter  = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
+    )
+
+    func main() {
+    	conn, err := grpc.NewClient(endpoint,
+    		grpc.WithTransportCredentials(credentials.NewTLS(nil)),
+    		// Account and block updates can exceed the 4 MB default message size
+    		// Account and block updates can exceed the 4 MB default message size
+    		// Account and block updates can exceed the 4 MB default message size
+    		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64*1024*1024)),
+    	)
+    	if err != nil {
+    		log.Fatal(err)
+    	}
+    	defer conn.Close()
+
+    	client := pb.NewGeyserClient(conn)
+    	ctx := metadata.AppendToOutgoingContext(context.Background(), "x-token", os.Getenv("X_TOKEN"))
+
+    	stream, err := client.Subscribe(ctx)
+    	if err != nil {
+    		log.Fatal(err)
+    	}
+
+    	vote, failed := false, false
+    	commitment := pb.CommitmentLevel_CONFIRMED
+    	err = stream.Send(&pb.SubscribeRequest{
+    		Transactions: map[string]*pb.SubscribeRequestFilterTransactions{
+    			"jupiter": {AccountInclude: []string{jupiter}, Vote: &vote, Failed: &failed},
+    		},
+    		Commitment: &commitment,
+    	})
+    	if err != nil {
+    		log.Fatal(err)
+    	}
+
+    	for {
+    		update, err := stream.Recv()
+    		if err != nil {
+    			log.Fatal(err)
+    		}
+    		switch {
+    		case update.GetPing() != nil:
+    			// Reply so that the connection never looks idle
+    			if err := stream.Send(&pb.SubscribeRequest{Ping: &pb.SubscribeRequestPing{Id: 1}}); err != nil {
+    				log.Fatal(err)
+    			}
+    		case update.GetTransaction() != nil:
+    			tx := update.GetTransaction()
+    			fmt.Println(tx.Slot, base58.Encode(tx.Transaction.Signature))
+    		}
+    	}
+    }
+    ```
+
+    Download the dependencies and run it:
+
+    ```bash
+    go mod tidy
+    go run .
+    ```
+  </Tab>
+  <Tab title="Rust">
+    Create a project and add the [Yellowstone Rust client](https://crates.io/crates/yellowstone-grpc-client):
+
+    ```bash
+    cargo new yellowstone-quickstart
+    cd yellowstone-quickstart
+    cargo add yellowstone-grpc-client yellowstone-grpc-proto anyhow bs58 futures
+    cargo add tokio --features macros,rt-multi-thread
+    cargo add tonic@0.14 --features tls-ring
+    ```
+
+    The `tls-ring` feature gives the client a TLS crypto provider. Without it, the program compiles but panics when it connects.
+
+    Replace `src/main.rs` with this program:
+
+    ```rust src/main.rs
+    use std::{collections::HashMap, env};
+
+    use futures::{sink::SinkExt, stream::StreamExt};
+    use yellowstone_grpc_client::{ClientTlsConfig, GeyserGrpcClient};
+    use yellowstone_grpc_proto::prelude::{
+        CommitmentLevel, SubscribeRequest, SubscribeRequestFilterTransactions, SubscribeRequestPing,
+        subscribe_update::UpdateOneof,
+    };
+
+    const ENDPOINT: &str = "https://yellowstone-solana-mainnet.core.chainstack.com:443";
+    const JUPITER: &str = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+
+    #[tokio::main]
+    async fn main() -> anyhow::Result<()> {
+        let mut client = GeyserGrpcClient::build_from_static(ENDPOINT)
+            .x_token(Some(env::var("X_TOKEN")?))?
+            .tls_config(ClientTlsConfig::new().with_native_roots())?
+            // Account and block updates can exceed the 4 MB default message size
+            // Account and block updates can exceed the 4 MB default message size
+            // Account and block updates can exceed the 4 MB default message size
+            .max_decoding_message_size(64 * 1024 * 1024)
+            .connect()
+            .await?;
+
+        let request = SubscribeRequest {
+            transactions: HashMap::from([(
+                "jupiter".to_string(),
+                SubscribeRequestFilterTransactions {
+                    account_include: vec![JUPITER.to_string()],
+                    vote: Some(false),
+                    failed: Some(false),
+                    ..Default::default()
+                },
+            )]),
+            commitment: Some(CommitmentLevel::Confirmed as i32),
+            ..Default::default()
+        };
+        let (mut sink, mut stream) = client.subscribe_with_request(Some(request)).await?;
+
+        while let Some(update) = stream.next().await {
+            match update?.update_oneof {
+                Some(UpdateOneof::Ping(_)) => {
+                    // Reply so that the connection never looks idle
+                    sink.send(SubscribeRequest {
+                        ping: Some(SubscribeRequestPing { id: 1 }),
+                        ..Default::default()
+                    })
+                    .await?;
+                }
+                Some(UpdateOneof::Transaction(update)) => {
+                    if let Some(tx) = update.transaction {
+                        println!(
+                            "{} {}",
+                            update.slot,
+                            bs58::encode(tx.signature).into_string()
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    ```
+
+    Run it:
+
+    ```bash
+    cargo run
+    ```
+  </Tab>
+</Tabs>
+
+Transactions start to print within a few seconds, one line each, with the slot first and the signature second:
+
+```text
+484932938 3YYLzUAP9sw2DEYAgNDEfjdNan3PEYxGdLY2crJRD3vG8hUnSL36fjdghPCwdH143ckHam1LmYk1EDUobffkT1PA
+484932938 2wJa7hehqgrz5uEwNUH9X8CpbaJeQ5cPy9sTAVgJ9iQ7siXy85P9DU7ZNugfnXGLw9LaB9MdFAkkFTcQP2jxzZHA
+484932939 39xGLRytWyVsf3Z4fsfceac5KhzCwf3vmrDrukbDgdHSr9bPRk23kmSwHLDDmvJFw9KTFckCkcWWs5hEsNaWJhPF
+```
+
+Press `Ctrl+C` to stop the stream.
+
+## How the subscription works
+
+A Yellowstone gRPC subscription is one two-way stream: you send a subscribe request with filters, and the server sends an update each time something matches. The program uses these parts of the request:
+
+- `transactions` — a map of named filters. The name, `jupiter`, is yours to choose, and each update lists the filters it matched.
+- `account_include` — matches transactions that mention any of the listed addresses.
+- `vote` and `failed` — set to `false` to leave out vote transactions and failed transactions.
+- `commitment` — `CONFIRMED` sends transactions once the cluster confirms their block. Use `PROCESSED` for the lowest latency or `FINALIZED` for data that can't be rolled back.
+- `ping` — the server sends a ping every 10 seconds. The program answers with a ping of its own, so that a proxy or load balancer doesn't close a quiet connection as idle. The answer doesn't change your filters.
+
+## Stream other data
+
+To stream something else, replace the `transactions` filter in the subscribe request. The names in the table come from the Yellowstone proto file. The Node.js client writes them in camel case, such as `blocksMeta`, and Go in Pascal case, such as `BlocksMeta`.
+
+| Filter | What you receive | Example value |
+| --- | --- | --- |
+| `accounts` | An account's new state each time it changes | `owner` set to a program address, for every account the program owns |
+| `transactions_status` | The signature and status of each matching transaction, without its contents | The same fields as `transactions` |
+| `slots` | Slot progress through the commitment levels | An empty filter |
+| `blocks_meta` | Block hash, block time, and rewards, without the transactions | An empty filter |
+
+Match the update type in your program to the filter, for example `update.account` for `accounts` in Node.js. For the number of filters and addresses a request can hold, see [Filter limits](/docs/yellowstone-grpc-geyser-plugin#filter-limits).
+
+## Fix a stream that doesn't start
+
+Most first-run failures come from the x-token, the add-on, or the endpoint form:
+
+| Error | Fix |
+| --- | --- |
+| `UNAUTHENTICATED`, or a message that contains `401 Unauthorized` | Copy the x-token again from **Access and credentials** and check that `X_TOKEN` is set in the terminal you run the program from. |
+| `Yellowstone gRPC Geyser Plugin is not enabled for this node` | Enable the add-on on the node whose x-token you use. |
+| `invalid URL, scheme is missing` in Node.js or Rust | Start the endpoint with `https://`. |
+| `errors resolving` in Python or `too many colons in address` in Go | Remove `https://` from the endpoint. |
+
+For other gRPC statuses, see [Error reference](/docs/error-reference).
+
+## Next steps
+
+- [Yellowstone gRPC Geyser plugin](/docs/yellowstone-grpc-geyser-plugin) — replay missed slots, compress the stream, and check the limits
+- [Geyser and Yellowstone gRPC in Node.js](/docs/solana-listening-to-programs-using-geyser-and-yellowstone-grpc-node-js) — watch several programs and read transaction logs
+- [Transactions and block time with Yellowstone gRPC](/docs/solana-transactions-block-time-yellowstone-grpc) — join each transaction to its block time
+- [Indexing subscription events with Geyser](/docs/solana-indexing-subscription-events-geyser) — decode and store a program's events

@@ -5,7 +5,7 @@ description: "The info endpoint with type: \"userNonFundingLedgerUpdates\" retri
 ---
 
 <Info>
-You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as the open-source node implementation does not support it yet. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
+You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as Hyperliquid's node software does not support it. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
 </Info>
 
 The `info` endpoint with `type: "userNonFundingLedgerUpdates"` retrieves comprehensive ledger updates for a specific user account on the Hyperliquid exchange, excluding funding payments. This endpoint provides detailed information about all account activities including deposits, withdrawals, transfers, liquidations, spot trading, and other balance-affecting operations.
@@ -36,6 +36,8 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 ## Response
 
 The response is an array of ledger update events, chronologically ordered from oldest to newest. Each event represents a balance-affecting operation on the user's account, excluding funding payments and receipts.
+
+A response holds at most 2,000 events. To read a longer range, send the request again with the `time` of the last event as the new `startTime`, and drop events you already have.
 
 ### Response structure
 
@@ -102,10 +104,31 @@ Each ledger update event contains:
   - `liquidatedPositions` — Array of liquidated positions with coin and size
 
 **Staking operations:**
-- `cStakingTransfer` — Consensus staking deposits and withdrawals
+- `cStakingTransfer` — Transfers between the spot balance and the staking balance
   - `token` — Staked token symbol
   - `amount` — Amount staked/unstaked
   - `isDeposit` — Boolean indicating if it's a deposit or withdrawal
+
+**Transfers with `sendAsset`:**
+- `send` — Token transfers between users, DEXs, or both
+  - `user`, `destination` — Sender and recipient addresses
+  - `sourceDex`, `destinationDex` — DEX that the funds leave and enter
+  - `token`, `amount`, `usdcValue` — Token, amount, and value in USDC
+  - `fee`, `nativeTokenFee`, `feeToken` — Fees and the token that pays them
+  - `nonce` — Transfer nonce
+
+**Vault operations:**
+- `vaultCreate` — Vault creation, with `vault`, `usdc`, and `fee`
+- `vaultDeposit` and `vaultDistribution` — Deposits into a vault and distributions from it, with `vault` and `usdc`
+- `vaultWithdraw` — Withdrawals from a vault, with `vault`, `user`, `requestedUsd`, `commission`, `closingCost`, `basis`, and `netWithdrawnUsd`
+- `vaultLeaderCommission` — Profit share paid to a vault leader, with `user` and `usdc`
+
+**Other operations:**
+- `rewardsClaim` — Claimed rewards, with `amount` and `token`
+- `borrowLend` — Borrow and lend operations, with `token`, `operation` (`borrow`, `supply`, `repay`, or `withdraw`), `amount`, and `interestAmount`
+- `hip3LiquidatorDeposit` and `hip3LiquidatorWithdraw` — Transfers to and from a HIP-3 DEX liquidator, with `dex`, `amount`, and `token`
+- `accountActivationGas`, `deployGasAuction`, and `gossipPriorityGasAuction` — Gas payments, with `token` and `amount`
+- `reserveRequestWeight` — Purchased request weight, with `weight` and `usdc`
 
 ### Data interpretation
 
@@ -167,27 +190,33 @@ Each ledger update event contains:
 <CodeGroup>
 
 ```shell Shell
-curl -X POST \
+# Ledger updates of the Hyperliquidity Provider (HLP) vault in the last 24 hours
+jq -nc 'now * 1000 | floor | {
+  type: "userNonFundingLedgerUpdates",
+  user: "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+  startTime: (. - 86400000),
+  endTime: .
+}' | curl --fail-with-body -sS https://api.hyperliquid.xyz/info \
   -H "Content-Type: application/json" \
-  -d '{
-    "type": "userNonFundingLedgerUpdates",
-    "user": "0x2ba553d9f990a3b66b03b2dc0d030dfc1c061036",
-    "startTime": 1681923833000,
-    "endTime": 1681924833000
-  }' \
-  https://api.hyperliquid.xyz/info
+  --data-binary @-
 ```
 
 ```python Python (hyperliquid-python-sdk)
+import time
+
 from hyperliquid.info import Info
 from hyperliquid.utils import constants
 
 info = Info(constants.MAINNET_API_URL, skip_ws=True)
 
+# Ledger updates of the HLP vault in the last 24 hours
+end_time = int(time.time() * 1000)
+start_time = end_time - 24 * 60 * 60 * 1000
+
 updates = info.user_non_funding_ledger_updates(
-    user="0x2ba553d9f990a3b66b03b2dc0d030dfc1c061036",
-    startTime=1681923833000,
-    endTime=1681924833000,
+    user="0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+    startTime=start_time,
+    endTime=end_time,
 )
 
 print(updates)
@@ -199,10 +228,14 @@ import { HttpTransport, InfoClient } from "@nktkas/hyperliquid";
 const transport = new HttpTransport();
 const info = new InfoClient({ transport });
 
+// Ledger updates of the HLP vault in the last 24 hours
+const endTime = Date.now();
+const startTime = endTime - 24 * 60 * 60 * 1000;
+
 const updates = await info.userNonFundingLedgerUpdates({
-  user: "0x2ba553d9f990a3b66b03b2dc0d030dfc1c061036",
-  startTime: 1681923833000,
-  endTime: 1681924833000,
+  user: "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+  startTime,
+  endTime,
 });
 
 console.log(updates);

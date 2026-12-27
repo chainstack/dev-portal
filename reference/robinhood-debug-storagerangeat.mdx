@@ -4,26 +4,28 @@ openapi: /openapi/robinhood_node_api/debug_and_trace/debug_storageRangeAt.json P
 description: "Robinhood Chain API method that returns a range of storage slots for a contract at a given block and transaction index. It requires an archive node because it reads historical contract storage."
 ---
 
-Robinhood Chain API method that returns a range of storage slots for a contract at a given block and transaction index. It requires an archive node because it reads historical contract storage.
+Robinhood Chain API method that returns a range of storage slots for a contract at a given block and transaction index.
 
-<Warning>
-`debug_storageRangeAt` is not available on Robinhood Chain Global Nodes — the call returns `-32603 method handler crashed`. See [Robinhood Chain methods](/docs/robinhood-methods) for the methods that are available.
-</Warning>
+<Note>
+On Mainnet, the method serves only recent blocks. An older block returns `-32000 missing trie node`. To read a single slot at an older block, use [eth_getStorageAt](/reference/robinhood-eth-getstorageat).
+</Note>
 
 ## Parameters
 
-* `blockHash` — the block hash
+* `blockHash` — the block hash, or a block tag such as `latest`
 * `txIndex` — the transaction index within the block
 * `address` — the contract address
-* `startKey` — the storage key to start from
-* `maxResult` — the maximum number of storage entries to return
+* `startKey` — the hashed storage key to start from, as hex with an even number of digits. Use `0x00` to start from the first entry; `0x0` is rejected with `-32602`. To get the next page, pass the `nextKey` from the previous response.
+* `maxResult` — the maximum number of storage entries to return, as an integer
 
 ## Response
 
-* `storage` — the map of storage entries in the requested range
+* `storage` — the map of storage entries in the requested range, keyed by the hash of the storage slot. Each entry has the slot `key` and its `value`.
 * `nextKey` — the next storage key, or `null` if the range is complete
 
 ## `debug_storageRangeAt` code examples
+
+The examples read the WETH contract on Robinhood Chain Mainnet.
 
 <CodeGroup>
 ```javascript ethers.js
@@ -32,7 +34,7 @@ const { JsonRpcProvider } = require("ethers");
 const provider = new JsonRpcProvider("CHAINSTACK_NODE_URL");
 
 async function call() {
-  const result = await provider.send("debug_storageRangeAt", ["0xf4aab7a559489b816aca197b9a9315b5363a9932c52c3e8bfcf4152588ee096a", 0, "0x00000000000000000000000000000000000a4b05", "0x0", "0x10"]);
+  const result = await provider.send("debug_storageRangeAt", ["latest", 0, "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73", "0x00", 2]);
   console.log(result);
 }
 
@@ -45,7 +47,7 @@ from web3 import Web3
 node_url = "CHAINSTACK_NODE_URL"
 web3 = Web3(Web3.HTTPProvider(node_url))
 
-result = web3.provider.make_request("debug_storageRangeAt", ["0xf4aab7a559489b816aca197b9a9315b5363a9932c52c3e8bfcf4152588ee096a", 0, "0x00000000000000000000000000000000000a4b05", "0x0", "0x10"])
+result = web3.provider.make_request("debug_storageRangeAt", ["latest", 0, "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73", "0x00", 2])
 print(result)
 ```
 
@@ -55,7 +57,7 @@ curl -X POST "CHAINSTACK_NODE_URL" \
   --data '{
     "jsonrpc": "2.0",
     "method": "debug_storageRangeAt",
-    "params": ["0xf4aab7a559489b816aca197b9a9315b5363a9932c52c3e8bfcf4152588ee096a", 0, "0x00000000000000000000000000000000000a4b05", "0x0", "0x10"],
+    "params": ["latest", 0, "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73", "0x00", 2],
     "id": 1
   }'
 ```

@@ -1,12 +1,8 @@
 ---
 title: "Migrating from Google Cloud Blockchain Node Engine to Chainstack"
 sidebarTitle: "Google Blockchain Node Engine"
-description: "Step-by-step guide to migrate from Google Cloud Blockchain Node Engine and Blockchain RPC to Chainstack before the December 15, 2026 shutdown, covering node-type mapping, endpoint and authentication changes, and code examples."
+description: "Step-by-step guide to migrate from Google Cloud Blockchain Node Engine and Blockchain RPC to Chainstack after the December 15, 2026 shutdown, covering node-type mapping, endpoint and authentication changes, and code examples."
 ---
-
-import TraderNodeDeprecation from "/snippets/trader-node-deprecation.mdx";
-
-<TraderNodeDeprecation />
 
 <Note>
 This tutorial uses **web3.js**, which is [no longer maintained](https://github.com/web3/web3.js) (ChainSafe sunset it in 2025). For new projects, use [ethers.js or viem](/docs/ethereum-tooling) — the concepts here still apply; only the library calls differ.
@@ -14,35 +10,34 @@ This tutorial uses **web3.js**, which is [no longer maintained](https://github.c
 
 
 **TLDR:**
-* Google Cloud is shutting down Blockchain Node Engine (BNE) and Blockchain RPC on December 15, 2026, and will delete all nodes and endpoints on that date.
-* New BNE node and endpoint creation has been disabled since June 15, 2026, so you can migrate existing workloads but you can't provision new BNE resources.
+* Google Cloud shut down Blockchain Node Engine (BNE) and Blockchain RPC on December 15, 2026, and deleted all nodes and endpoints. An application that still points at a BNE endpoint fails until you move it.
 * Migrating to Chainstack is mostly an endpoint swap: point your application at a Chainstack URL, with the API key carried in that URL.
 * Chainstack covers every chain BNE served—Ethereum, Polygon, and Solana—plus 70+ more protocols.
 * The easiest path is to let an AI coding agent do the whole migration for you; the manual steps are below if you prefer.
 
 ## Migrate with AI
 
-The fastest way to migrate off BNE is to let an AI coding agent do it for you. If you use Claude Code, Codex CLI, Cursor, Devin, Gemini CLI, Antigravity, or any other agent, paste this into your agent:
+An AI coding agent can migrate your project off BNE for you. Copy this prompt into a coding agent in your project's repository:
 
-```text
-get docs.chainstack.com/docs/migrate-to-chainstack-with-ai.md
-```
+<Prompt description="Migrate this project from BNE to Chainstack" actions={["copy"]}>
+Migrate this project from Google Cloud Blockchain Node Engine to Chainstack. Fetch docs.chainstack.com/docs/migrate-to-chainstack-with-ai.md and follow its runbook.
+</Prompt>
 
 The agent scans your codebase for BNE endpoints, checks coverage against Chainstack, plans the replacement, and—after you approve—swaps the endpoints. It uses the [Chainstack MCP server](/docs/chainstack-mcp-server) for live deployment options, pricing, and node management. Prefer to migrate by hand? The rest of this guide walks through it manually. See [migrate to Chainstack with AI](/docs/migrate-to-chainstack-with-ai) for the full runbook.
 
 ## Overview
 
-This guide helps you move your Ethereum, Polygon, and Solana workloads from Google Cloud Blockchain Node Engine to Chainstack with minimal code changes. It covers both products Google is retiring: BNE Dedicated Nodes and the shared Blockchain RPC service.
+This guide helps you move your Ethereum, Polygon, and Solana workloads from Google Cloud Blockchain Node Engine to Chainstack with minimal code changes. It covers both products Google retired: BNE Dedicated Nodes and the shared Blockchain RPC service.
 
-Google has [announced](https://docs.cloud.google.com/blockchain-node-engine/docs/release-notes) the end of life for both. The two dates that matter are below—plan your cutover around them.
+Google [announced](https://docs.cloud.google.com/blockchain-node-engine/docs/release-notes) the end of life for both in two steps.
 
 ## Migration timeline
 
-- June 15, 2026 — Google disabled creation of new BNE nodes and new Blockchain RPC endpoints. Existing resources keep running and receive critical updates until the shutdown.
-- December 15, 2026 — Google shuts down BNE and Blockchain RPC and deletes all nodes and endpoints. Any application still pointing at a BNE endpoint stops working.
+- June 15, 2026 — Google disabled creation of new BNE nodes and new Blockchain RPC endpoints. Existing resources kept running until the shutdown.
+- December 15, 2026 — Google shut down BNE and Blockchain RPC and deleted all nodes and endpoints. Any application still pointing at a BNE endpoint stopped working.
 
 <Warning>
-Complete your migration well before December 15, 2026. After that date Google deletes your nodes and endpoints, and there is no grace period—unmigrated workloads fail.
+BNE and Blockchain RPC endpoints no longer serve requests. Point your application at a Chainstack endpoint to restore service.
 </Warning>
 
 ## What you're replacing
@@ -161,6 +156,8 @@ https://ethereum-mainnet.core.chainstack.com/YOUR_AUTH_KEY
 
 The migration is a URL swap. Your existing application logic works unchanged.
 
+Each example checks the endpoint's chain ID before it reads data. A client sends read calls to whatever network the URL points to and doesn't compare it with the network you meant, so an endpoint for the wrong network returns that network's data with no error. Replace `1` with your network's chain ID, such as `11155111` for Sepolia.
+
 <CodeGroup>
 ```python Python
 from web3 import Web3
@@ -170,6 +167,12 @@ from web3 import Web3
 
 # After (Chainstack) — key in the URL path
 w3 = Web3(Web3.HTTPProvider("YOUR_CHAINSTACK_ENDPOINT"))
+
+# Stop if the endpoint serves a different network (1 = Ethereum Mainnet)
+EXPECTED_CHAIN_ID = 1
+chain_id = w3.eth.chain_id
+if chain_id != EXPECTED_CHAIN_ID:
+    raise RuntimeError(f"Expected chain ID {EXPECTED_CHAIN_ID}, got {chain_id}")
 
 print(w3.eth.block_number)
 ```
@@ -183,6 +186,13 @@ import { Web3 } from "web3";
 // After (Chainstack)
 const web3 = new Web3("YOUR_CHAINSTACK_ENDPOINT");
 
+// Stop if the endpoint serves a different network (1 = Ethereum Mainnet)
+const expectedChainId = 1n;
+const chainId = await web3.eth.getChainId();
+if (chainId !== expectedChainId) {
+  throw new Error(`Expected chain ID ${expectedChainId}, got ${chainId}`);
+}
+
 console.log(await web3.eth.getBlockNumber());
 ```
 
@@ -194,6 +204,13 @@ import { JsonRpcProvider } from "ethers";
 
 // After (Chainstack)
 const provider = new JsonRpcProvider("YOUR_CHAINSTACK_ENDPOINT");
+
+// Stop if the endpoint serves a different network (1 = Ethereum Mainnet)
+const expectedChainId = 1n;
+const { chainId } = await provider.getNetwork();
+if (chainId !== expectedChainId) {
+  throw new Error(`Expected chain ID ${expectedChainId}, got ${chainId}`);
+}
 
 console.log(await provider.getBlockNumber());
 ```
@@ -210,6 +227,12 @@ const client = createPublicClient({
   chain: mainnet,
   transport: http("YOUR_CHAINSTACK_ENDPOINT"),
 });
+
+// Stop if the endpoint serves a different network than `chain`
+const chainId = await client.getChainId();
+if (chainId !== mainnet.id) {
+  throw new Error(`Expected chain ID ${mainnet.id}, got ${chainId}`);
+}
 
 console.log(await client.getBlockNumber());
 ```
@@ -251,7 +274,7 @@ Test at your real request rate. Review the [throughput guidelines](/docs/limits)
 Update your application code, environment variables, and config files to the Chainstack endpoint URL.
 </Step>
 <Step title="Decommission BNE">
-Delete your legacy BNE nodes in the Google Cloud console. Google deletes Blockchain RPC endpoints for you on December 15, 2026.
+Remove any remaining BNE references from your Google Cloud projects and infrastructure code. Google deleted all BNE nodes and Blockchain RPC endpoints on December 15, 2026.
 </Step>
 </Steps>
 

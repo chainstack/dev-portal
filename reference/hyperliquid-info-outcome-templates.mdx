@@ -1,0 +1,181 @@
+---
+title: outcomeTemplates | Hyperliquid info
+openapi: /openapi/hyperliquid_node_api/hypercore_info/info_outcome_templates.json post /mt_c524ad9781ae5dccd9ac6f5b0370e/info
+description: "The info endpoint with type: \"outcomeTemplates\" retrieves the templates that HIP-4 outcome markets and questions are deployed from."
+---
+
+<Info>
+This method is available on Chainstack. Not all Hyperliquid methods are available on Chainstack, as Hyperliquid's node software does not support them — see [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
+</Info>
+
+The `info` endpoint with `type: "outcomeTemplates"` retrieves the templates that HIP-4 outcome markets are deployed from. An outcome or question deployed from a template has the name `template:<id>` in [outcomeMeta](/reference/hyperliquid-info-outcomemeta), and its `description` holds the values for the template. Use this method to turn those into readable text.
+
+<Visibility for="humans">
+<Check>
+**Get your own node endpoint today**
+
+[Start for free](https://console.chainstack.com/) and get your app to production levels immediately. No credit card required.
+
+You can sign up with your GitHub, X, Google, or Microsoft account.
+</Check>
+</Visibility>
+
+## Parameters
+
+### Request body
+
+* `type` (string, required) — The request type. Must be `"outcomeTemplates"`.
+
+## Response
+
+The response is an array of templates. Each template contains:
+
+* `id` (string) — Template ID, the part after `template:` in an outcome or question name.
+* `role` (string or object) — What the template creates:
+  * `{"standaloneOutcome": {"sideNames": [...]}}` — A standalone outcome, with the names of its two sides.
+  * `"question"` — A question that groups several outcomes.
+  * `{"questionOutcome": {"parent": "<template id>"}}` — A named outcome of a question. `parent` is the template of the question.
+* `name` (string) — Display name, with `{keyword}` placeholders.
+* `description` (string) — Resolution rules, with the same placeholders.
+* `keywords` (array) — `[keyword, type]` pairs with each placeholder and the type of its value.
+
+### Fill in a template
+
+Replace each `{keyword}` in `name` and `description` with the value from the outcome's `description`, which lists them as `keyword:value` pairs separated by `|`.
+
+## Example request
+
+<CodeGroup>
+
+```shell Shell
+curl -X POST \
+  -H "Content-Type: application/json" \
+  -d '{"type": "outcomeTemplates"}' \
+  https://hyperliquid-mainnet.core.chainstack.com/mt_c524ad9781ae5dccd9ac6f5b0370e/info
+```
+
+```python Python (hyperliquid-python-sdk)
+from hyperliquid.info import Info
+
+# skip_ws=True avoids opening a WebSocket connection for this REST call
+info = Info("YOUR_CHAINSTACK_ENDPOINT", skip_ws=True)
+
+# The SDK has no dedicated outcomeTemplates helper, so post the request directly.
+outcome_templates = info.post("/info", {"type": "outcomeTemplates"})
+print(outcome_templates)
+```
+
+```typescript TypeScript (@nktkas/hyperliquid)
+import { HttpTransport, InfoClient } from "@nktkas/hyperliquid";
+
+// apiUrl points the transport at a custom server (your Chainstack endpoint)
+const transport = new HttpTransport({ apiUrl: "YOUR_CHAINSTACK_ENDPOINT" });
+const info = new InfoClient({ transport });
+
+const outcomeTemplates = await info.outcomeTemplates();
+console.log(outcomeTemplates);
+```
+
+</CodeGroup>
+
+<Note>
+**Use your own endpoint in your code.** The code examples use a placeholder Chainstack endpoint (YOUR_CHAINSTACK_ENDPOINT) — replace it with your own Hyperliquid node endpoint from the [Chainstack console](https://console.chainstack.com/). The curl above uses a shared public endpoint for quick checks only; do not use it in production.
+</Note>
+
+## Example response
+
+```json
+[
+  {
+    "id": "binaryPrice",
+    "role": {
+      "standaloneOutcome": {
+        "sideNames": [
+          "Yes",
+          "No"
+        ]
+      }
+    },
+    "name": "{perp} above {threshold} at {time}?",
+    "description": "The market resolves to Yes if the {perp} price is above {threshold} at {time}, and otherwise resolves to No. Settlement is according to the {seconds}-second TWAP of {priceDescription} price ending at {time}. If {perp} is delisted before this market settles, settlement is instead according to the {perp} settlement price at delisting. metadata=category:price|subCategory:N/A|semanticRestriction:This market must refer to the price of a Hyperliquid perp.",
+    "keywords": [
+      [
+        "perp",
+        "hlPerp"
+      ],
+      [
+        "priceDescription",
+        "string"
+      ],
+      [
+        "seconds",
+        "uInt"
+      ],
+      [
+        "threshold",
+        "uDecimal"
+      ],
+      [
+        "time",
+        "dateTime"
+      ]
+    ]
+  },
+  {
+    "id": "awardWinner",
+    "role": "question",
+    "name": "{period} {award} winner",
+    "description": "This {field} market covers the {period} {award} (the \"Award\"). Among editions of one award that {awardingBody} confers or administers with a winner due by {resolutionDeadline}, {period} identifies one by {awardingBody}'s labeling or, failing that, by the year its winner is due; otherwise the Award Result is unestablished. It has one named outcome per listed candidate plus one called Other, which may be registered at any time. Exactly one outcome resolves to Yes; all others resolve to No. An entry is one nominee, finalist, or winner of the Award as official channels record it, including a group recorded as one, with every work and person named on it as its nominee or recipient, even jointly, not as a member or representative of a group. A candidate identifies an entry if its Subject unambiguously identifies a work, group, or named person on that entry and no other entry of the Award. Official channels are the publications, events, and broadcasts of {awardingBody} and the Award's conferring body and administrator. The trigger is the earliest verifiable announcement on an official channel of the result: a winner, winners, or that the Award is withheld or not conferred; an announcement is not a trigger if, within one hour after it and before {resolutionDeadline}, it is withdrawn or removed or an official channel contradicts it. Fixing is the earlier of one hour after the trigger and {resolutionDeadline}, or {resolutionDeadline} without a trigger. The Award Result is the winner official channels have named as of fixing; a verifiably later statement supersedes earlier ones on the same channel or made at an event or broadcast, an explicit correction by fixing prevails across channels, other conflicts leave it unestablished, and omission is not a conflict. A candidate registered after the earliest official-channel announcement of a winner of the Award, whether or not it is a trigger, or that identifies no entry at fixing, resolves to No. A candidate finally resolves to No once official channels publish final nominees or finalists none of which it identifies or show it identifies the same entry as an earlier registered candidate. Of the remaining candidates, the earliest registered identifying the one winning entry the Award Result names resolves to Yes; all others resolve to No. Other resolves to Yes if no candidate resolves to Yes, including if the Award Result is unestablished at fixing, names no winner, or names more than one winning entry, such as a tie. Only evidence public by 24 hours after fixing establishes the trigger and the Award Result at fixing; timestamps must prove when contents were public; a Yes resolution occurs only after that cutoff. This market is not sponsored by, endorsed by, or affiliated with any entity referenced. Names and trademarks are descriptive only. metadata=category:culture|subCategory:{field}|semanticRestriction:This market must refer to the single winner of an award or honor, not a selection for office or candidacy.",
+    "keywords": [
+      [
+        "award",
+        "string"
+      ],
+      [
+        "awardingBody",
+        "string"
+      ],
+      [
+        "field",
+        "string"
+      ],
+      [
+        "period",
+        "string"
+      ],
+      [
+        "resolutionDeadline",
+        "dateTime"
+      ]
+    ]
+  },
+  {
+    "id": "awardCandidate",
+    "role": {
+      "questionOutcome": {
+        "parent": "awardWinner"
+      }
+    },
+    "name": "{candidate}",
+    "description": "This outcome resolves to Yes if, under the parent question's rules, it is the earliest registered candidate not otherwise resolved to No that identifies the one winning entry of the Award, and otherwise resolves to No. Its Subject is {subject}. A Subject that identifies a work, group, or named person on more than one entry, or that {candidate} does not name in full or in short form, identifies no entry. Resolution follows the parent question's timing and source rules. {candidate} is a display label.",
+    "keywords": [
+      [
+        "candidate",
+        "string"
+      ],
+      [
+        "subject",
+        "string"
+      ]
+    ]
+  }
+]
+```
+
+## Use cases
+
+The `info` endpoint with `type: "outcomeTemplates"` is useful for:
+
+* Showing readable names and resolution rules for outcome markets
+* Grouping the outcomes of a question in a trading interface
+* Checking the values a template needs before you deploy an outcome from it

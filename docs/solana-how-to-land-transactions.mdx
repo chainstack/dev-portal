@@ -3,10 +3,6 @@ title: "How to land transactions on Solana"
 description: "Land Solana transactions reliably: size the compute budget, use a fresh blockhash, submit direct-to-leader through a staked SwQoS connection (Chainstack Warp), and retry correctly. Priority fees only order transactions within a path — the submission path is the real lever."
 ---
 
-import TraderNodeDeprecation from "/snippets/trader-node-deprecation.mdx";
-
-<TraderNodeDeprecation />
-
 Landing a Solana transaction reliably comes down to four things working together: a well-formed transaction, a fresh blockhash, the right submission path, and correct retry logic. The single biggest lever is the **submission path** — getting `sendTransaction` to the current leader through a staked stake-weighted quality of service (SwQoS) connection lands far more competitively than broadcasting through a shared public RPC and hoping. Priority fees help, but they only order your transaction *within* a path; they don't get it to the leader.
 
 This page is the hub for landing transactions on Solana. Each lever below links to a focused deep-dive with runnable code.
@@ -16,7 +12,7 @@ This page is the hub for landing transactions on Solana. Each lever below links 
 | Lever | What it does | Deep-dive |
 | --- | --- | --- |
 | Well-formed transaction | Sets a compute unit price and an accurate compute unit limit so the network can schedule and price the transaction correctly | [Priority fees for faster transactions](/docs/solana-how-to-priority-fees-faster-transactions) |
-| Fresh blockhash | Keeps the transaction inside its ~80–90 second validity window so it isn't dropped as expired | [Handle the transaction expiry error](/docs/solana-how-to-handle-the-transaction-expiry-error) |
+| Fresh blockhash | Keeps the transaction inside its validity window of about 30 seconds so it isn't dropped as expired | [Handle the transaction expiry error](/docs/solana-how-to-handle-the-transaction-expiry-error) |
 | Submission path | Routes `sendTransaction` to the current leader through a staked SwQoS connection instead of a shared public RPC — the biggest lever | [Solana Warp transactions](/docs/solana-trader-nodes) |
 | Retry and confirm | Re-broadcasts until confirmation or expiry, then confirms against `lastValidBlockHeight` | [Enhance transfers with retry logic](/docs/enhancing-solana-spl-token-transfers-with-retry-logic) |
 
@@ -25,7 +21,7 @@ This page is the hub for landing transactions on Solana. Each lever below links 
 A Solana transaction that never confirms almost always failed at one of four points:
 
 - **It never reached the leader.** Submitted through a congested shared RPC, the transaction competes with everyone else for forwarding to the current leader and can be dropped before it ever arrives.
-- **Its blockhash expired.** Every transaction references a blockhash valid for only 150 blocks (about 60–90 seconds). Miss that window and the network drops it with a `TransactionExpiredBlockheightExceededError`.
+- **Its blockhash expired.** Every transaction references a blockhash valid for only 150 blocks (about 30 seconds). Miss that window and the network drops it with a `TransactionExpiredBlockheightExceededError`.
 - **Its compute unit limit was wrong.** An undersized limit makes the transaction fail at execution; an oversized one overpays and can deprioritize it. The limit must match what the transaction actually consumes.
 - **It was submitted once and abandoned.** Without re-broadcasting, a single dropped attempt is the end. RPC nodes rebroadcast generically, but application-controlled retries land more reliably under congestion.
 
@@ -91,7 +87,7 @@ For complete runnable scripts, see [Priority fees for faster transactions](/docs
 
 ## Lever 2: use a fresh blockhash and respect expiry
 
-Every Solana transaction references a recent blockhash that is valid for **150 blocks — about 60–90 seconds**. The transaction carries a `lastValidBlockHeight`; if the network reaches that height without confirming it, the transaction is dropped and you get a `TransactionExpiredBlockheightExceededError`.
+Every Solana transaction references a recent blockhash that is valid for **150 blocks — about 30 seconds at the 200 ms slot target**. The transaction carries a `lastValidBlockHeight`; if the network reaches that height without confirming it, the transaction is dropped and you get a `TransactionExpiredBlockheightExceededError`.
 
 Fetch the blockhash at the `confirmed` commitment right before you sign, track its `lastValidBlockHeight`, and stop retrying once the current block height passes it — then rebuild with a new blockhash. The full diagnosis and handling strategy is in [Handle the transaction expiry error](/docs/solana-how-to-handle-the-transaction-expiry-error). For transactions that must stay valid beyond that window — offline or multi-party signing — use a [durable nonce](/docs/solana-durable-nonces) instead of a recent blockhash. Solana plans to deprecate durable nonces. They still work on Mainnet, and no removal date is set.
 
@@ -102,7 +98,7 @@ Where you submit `sendTransaction` matters more than any fee you attach. There a
 - **Shared public RPC.** Your transaction reaches an RPC node that forwards it to the current leader over the regular path. Under congestion it competes with every other transaction for that forwarding, and a share of transactions are dropped before the leader ever sees them.
 - **Staked SwQoS connection, direct to the leader.** Transactions submitted through a *staked* validator connection get stake-weighted priority forwarding to the leader. This is what [SwQoS](https://solana.com/developers/guides/advanced/stake-weighted-qos) is for, and it's the difference between "the leader saw my transaction" and "my transaction never arrived."
 
-[Chainstack Warp transactions](/docs/warp-transactions) route only the `sendTransaction` call to the current leader through bloXroute's staked validator connections, while every other request goes through your standard Chainstack Solana node. Warp is available on [Global Nodes](/docs/global-elastic-node), works over HTTP (not WebSocket), and needs no custom transaction crafting — you switch the endpoint and your existing setup lands through the staked relay.
+[Chainstack Warp transactions](/docs/warp-transactions) route only the `sendTransaction` call to the current leader through bloXroute's staked validator connections, while every other request goes through your standard [Solana RPC node](https://chainstack.com/build-better-with-solana/) on Chainstack. Warp is available on [Global Nodes](/docs/global-elastic-node), works over HTTP (not WebSocket), and needs no custom transaction crafting — you switch the endpoint and your existing setup lands through the staked relay.
 
 <Note>
 Priority fees and the submission path solve different problems. The submission path decides whether your transaction reaches the leader; the priority fee decides its ordering once it's there. A high priority fee on a transaction that never reaches the leader still doesn't land.
@@ -131,13 +127,13 @@ Both, in order. First get the transaction to the leader (submission path), then 
 ## FAQ
 
 **Why does my transaction get `TransactionExpiredBlockheightExceededError`?**
-Its blockhash aged past the 150-block (~60–90 second) validity window before the network confirmed it — usually because it was submitted through a congested path, never reached the leader, and wasn't rebroadcast in time. Fix the submission path first, then add retry logic. See [Handle the transaction expiry error](/docs/solana-how-to-handle-the-transaction-expiry-error).
+Its blockhash aged past the 150-block validity window (about 30 seconds) before the network confirmed it — usually because it was submitted through a congested path, never reached the leader, and wasn't rebroadcast in time. Fix the submission path first, then add retry logic. See [Handle the transaction expiry error](/docs/solana-how-to-handle-the-transaction-expiry-error).
 
 **Do higher priority fees guarantee my transaction lands?**
 No. Priority fees order transactions the leader has already received; they don't get a transaction to the leader. If the transaction is dropped before the leader on a congested shared RPC, no fee saves it. See [Lever 3: choose the right submission path](#lever-3-choose-the-right-submission-path-the-biggest-lever).
 
 **What is SwQoS and how do I use it?**
-Stake-weighted quality of service (SwQoS) gives transactions submitted through a staked validator connection priority forwarding to the leader. On Chainstack you get it by enabling [Warp transactions](/docs/warp-transactions) on a Trader or Global Node — no custom code, just a different endpoint.
+Stake-weighted quality of service (SwQoS) gives transactions submitted through a staked validator connection priority forwarding to the leader. On Chainstack you get it by enabling [Warp transactions](/docs/warp-transactions) on a Global Node — no custom code, just a different endpoint.
 
 **How should I size the compute unit limit?**
 Simulate the transaction, read `unitsConsumed`, and set the limit to that value plus a small margin (around 10%). A limit that matches actual consumption improves scheduling and avoids overpaying, since the fee is `compute_unit_price × compute_unit_limit`. See [Lever 1: build a well-formed transaction](#lever-1-build-a-well-formed-transaction).

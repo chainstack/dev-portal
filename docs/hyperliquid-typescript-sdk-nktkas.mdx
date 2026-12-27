@@ -3,13 +3,13 @@ title: "Building on Hyperliquid with the nktkas TypeScript SDK"
 description: Build Hyperliquid trading and market-data apps in TypeScript with the nktkas SDK and Chainstack — clients, transports, wallets, trading, and real-time subscriptions.
 ---
 
-[@nktkas/hyperliquid](https://github.com/nktkas/hyperliquid) is the community-favorite TypeScript SDK for Hyperliquid: full HyperCore API coverage, end-to-end type safety, and support for every major JS runtime. This guide walks through building with it against a Chainstack Hyperliquid endpoint — reading market data, signing and placing trades, and streaming real-time updates.
+[@nktkas/hyperliquid](https://github.com/nktkas/hyperliquid) is the community-favorite TypeScript SDK for Hyperliquid: broad HyperCore API coverage, end-to-end type safety, and support for every major JS runtime. This guide walks through building with it against a Chainstack Hyperliquid endpoint — reading market data, signing and placing trades, and streaming real-time updates.
 
 <Info>
 **Prerequisites**
 
-- Node.js 18 or higher (for the built-in `fetch` and `WebSocket`)
-- `@nktkas/hyperliquid` and `viem` installed (`npm install @nktkas/hyperliquid viem`)
+- Node.js 22.12 or higher
+- `@nktkas/hyperliquid` and `viem` installed (`npm install @nktkas/hyperliquid@0.33.3 viem`)
 - [Reliable Hyperliquid RPC endpoint](https://chainstack.com/build-better-with-hyperliquid/) ([sign up for free](https://console.chainstack.com/))
 </Info>
 
@@ -29,6 +29,10 @@ The transports (the "how"):
 - **`WebSocketTransport`** — persistent connection for `SubscriptionClient`.
 
 You compose them: pick a client, give it a transport. Everything below follows that pattern.
+
+<Note>
+The examples use version 0.33.3, released in August 2026 and the latest release at the time of writing. For an action the SDK doesn't cover yet, sign the raw action with `signL1Action` from `@nktkas/hyperliquid/signing` and POST it to `/exchange`, as shown in [debugging signature errors](/docs/hyperliquid-debugging-signature-errors).
+</Note>
 
 ## Reading market data
 
@@ -86,38 +90,42 @@ For production frontends, use an **agent wallet** (API wallet): the user approve
 
 ## Placing and managing trades
 
-Give an `ExchangeClient` a transport and a wallet, then call action methods:
+Give an `ExchangeClient` a transport and a wallet, then call action methods. This example trades on Hyperliquid testnet; the order is a post-only (ALO) buy far below the market, so the price is illustrative and the order either rests on the book or is rejected, never takes liquidity:
 
 ```typescript
-import { ExchangeClient, HttpTransport } from "@nktkas/hyperliquid";
+import { ExchangeClient, HttpTransport, InfoClient } from "@nktkas/hyperliquid";
 import { privateKeyToAccount } from "viem/accounts";
 
 const wallet = privateKeyToAccount("0x...");
-const transport = new HttpTransport();
+const transport = new HttpTransport({ isTestnet: true });
 const exchange = new ExchangeClient({ transport, wallet });
 
-// Place a limit buy: 0.01 BTC at 95000, good-til-canceled
+// Asset indexes differ between mainnet and testnet, so look them up
+const meta = await new InfoClient({ transport }).meta();
+const btc = meta.universe.findIndex((asset) => asset.name === "BTC");
+
+// Place a post-only limit buy: 0.001 BTC at 30000
 const result = await exchange.order({
   orders: [{
-    a: 0,           // asset index (0 = BTC; look it up in info.meta())
+    a: btc,         // asset index from meta
     b: true,        // isBuy
-    p: "95000",     // price
-    s: "0.01",      // size
+    p: "30000",     // price
+    s: "0.001",     // size
     r: false,       // reduceOnly
-    t: { limit: { tif: "Gtc" } },
+    t: { limit: { tif: "Alo" } },
   }],
   grouping: "na",
 });
 console.log(result.response.data.statuses);
 
 // Cancel by asset index + order id
-await exchange.cancel({ cancels: [{ a: 0, o: 123456 }] });
+await exchange.cancel({ cancels: [{ a: btc, o: 630000000000 }] });
 
 // Adjust leverage
-await exchange.updateLeverage({ asset: 0, isCross: true, leverage: 5 });
+await exchange.updateLeverage({ asset: btc, isCross: true, leverage: 5 });
 ```
 
-The asset index (`a`) comes from the `info.meta()` universe — its position in the array. Prices and sizes are **strings**, and Hyperliquid enforces strict tick and lot precision; rounding wrong gets the order rejected. See [order precision](/docs/hyperliquid-order-precision) for the rules.
+The asset index (`a`) of a perp comes from the `info.meta()` universe — its position in the array. Spot pairs use `10000 +` the pair's `index` in `spotMeta`, and HIP-3 perps use `100000 + dexIndex * 10000 +` the asset's position in that DEX's `meta`. Outcome markets use `100000000 + 10 * outcome + side`. Prices and sizes are **strings**, and Hyperliquid enforces strict tick and lot precision; rounding wrong gets the order rejected. See [order precision](/docs/hyperliquid-order-precision) for the rules.
 
 ## Real-time data
 
@@ -129,13 +137,13 @@ import { SubscriptionClient, WebSocketTransport } from "@nktkas/hyperliquid";
 const transport = new WebSocketTransport();
 const subs = new SubscriptionClient({ transport });
 
-// Stream mid prices for all coins
-await subs.allMids((data) => {
-  console.log(data.mids);
+// Stream mark and mid prices: all coins first, then only the ones that change
+await subs.fastAssetCtxs((prices) => {
+  console.log(prices);
 });
 
-// Stream the BTC order book
-await subs.l2Book({ coin: "BTC" }, (book) => {
+// Stream the top 5 levels of the BTC order book about every 0.5 seconds
+await subs.l2Book({ coin: "BTC", fast: true }, (book) => {
   console.log(book.levels);
 });
 
@@ -145,11 +153,13 @@ await subs.orderUpdates({ user: "0x..." }, (orders) => {
 });
 ```
 
-`SubscriptionClient` also exposes `trades`, `userFills`, `userEvents`, `candle`, `bbo`, and `webData2`. For a full real-time application built on these streams, see [building a copy trading bot](/docs/hyperliquid-copy-trading-websocket).
+Without `fast: true`, `l2Book` sends 20 levels, but the updates can be tens of seconds apart.
+
+`SubscriptionClient` also exposes `trades`, `userFills`, `userEvents`, `candle`, `bbo`, and `webData3`. See [HyperCore WebSocket subscriptions](/reference/hyperliquid-websocket-subscriptions) for every feed and the connection limits. For a full real-time application built on these streams, see [building a copy trading bot](/docs/hyperliquid-copy-trading-websocket).
 
 ## Using your Chainstack node
 
-By default, every transport points at the public Hyperliquid API. To route reads through your own Chainstack Hyperliquid node, pass its endpoint as `apiUrl`:
+By default, every transport points at the public Hyperliquid API. To route reads through your own Chainstack Hyperliquid node, pass its endpoint as `apiUrl`. Use the base URL without `/evm`, `/nanoreth`, or `/info`; the SDK adds the path:
 
 ```typescript
 import { HttpTransport, InfoClient } from "@nktkas/hyperliquid";
@@ -162,12 +172,12 @@ const meta = await info.meta();
 const state = await info.clearinghouseState({ user: "0x..." });
 ```
 
-Two things to know, both driven by what the open-source Hyperliquid node implements:
+Two things to know, both driven by what the Hyperliquid node software serves:
 
 - **Trading stays on the public API.** `apiUrl` routes both `/info` and `/exchange`, but nodes do not serve `/exchange` actions — so keep your `ExchangeClient` on the default (public) transport. Trades are signed locally and submitted to Hyperliquid either way.
 - **Some reads are public-only.** Your node serves a large subset of HyperCore `info` methods (`meta`, `clearinghouseState`, `spotMeta`, `openOrders`, and more); others (`allMids`, `l2Book`, `metaAndAssetCtxs`, `candleSnapshot`, `userFills`, …) are only on the public API. The [Hyperliquid methods](/docs/hyperliquid-methods) table marks exactly which is which — a public-only method against your node returns `Failed to deserialize the JSON body into the target type`.
 
-Where your Chainstack node shines is **HyperEVM**: the full `eth_*` JSON-RPC surface (plus WebSocket subscriptions and debug/trace) runs on your dedicated endpoint. That side is standard EVM tooling — use [viem](https://viem.sh/) or [ethers](https://docs.ethers.org/) pointed at your endpoint rather than the HyperCore SDK above. See [Hyperliquid tooling](/docs/hyperliquid-tooling) and the [API reference](/reference/hyperliquid-getting-started).
+Where your Chainstack node shines is **HyperEVM**: the `eth_*` JSON-RPC methods (plus WebSocket subscriptions and debug/trace) runs on your dedicated endpoint. That side is standard EVM tooling — use [viem](https://viem.sh/) or [ethers](https://docs.ethers.org/) pointed at your endpoint rather than the HyperCore SDK above. See [Hyperliquid tooling](/docs/hyperliquid-tooling) and the [API reference](/reference/hyperliquid-getting-started).
 
 <Note>
 Pass `isTestnet: true` to a transport (`new HttpTransport({ isTestnet: true })`) to target Hyperliquid testnet instead of mainnet.
@@ -175,26 +185,33 @@ Pass `isTestnet: true` to a transport (`new HttpTransport({ isTestnet: true })`)
 
 ## Error handling
 
-The SDK throws on transport failures and on unsuccessful API responses, so wrap actions in `try/catch`. Successful actions still carry a status you should check:
+The SDK throws on transport failures and on error responses, including an order whose status is an error, so wrap actions in `try/catch`. A returned order status is therefore resting, filled, or one of the strings `waitingForFill` and `waitingForTrigger`. The order below uses the testnet `exchange` and the `btc` index from the trading example:
 
 ```typescript
+import { ApiRequestError } from "@nktkas/hyperliquid";
+
 try {
   const result = await exchange.order({
-    orders: [{ a: 0, b: true, p: "95000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } } }],
+    orders: [{ a: btc, b: true, p: "30000", s: "0.001", r: false, t: { limit: { tif: "Alo" } } }],
     grouping: "na",
   });
 
   const status = result.response.data.statuses[0];
-  if ("error" in status) {
-    console.error("Order rejected:", status.error);
+  if (typeof status === "string") {
+    console.log("Status:", status); // waitingForFill or waitingForTrigger
   } else if ("resting" in status) {
     console.log("Resting order id:", status.resting.oid);
-  } else if ("filled" in status) {
+  } else {
     console.log("Filled at:", status.filled.avgPx);
   }
 } catch (err) {
-  // Network/timeout error, or the API returned an error response
-  console.error("Request failed:", err);
+  if (err instanceof ApiRequestError) {
+    // The API rejected the action, for example an order with an invalid price
+    console.error("Rejected:", err.message);
+  } else {
+    // Network or timeout error
+    console.error("Request failed:", err);
+  }
 }
 ```
 

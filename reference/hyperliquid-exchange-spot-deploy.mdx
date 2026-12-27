@@ -1,18 +1,18 @@
 ---
 title: "spotDeploy | Hyperliquid exchange"
 openapi: /openapi/hyperliquid_node_api/hypercore_exchange/exchange_spot_deploy.json post /exchange
-description: "Deploys a new spot token on Hyperliquid. Requires winning the spot pair deployment auction. Chainstack Hyperliquid exchange reference."
+description: "Deploys a new spot token on Hyperliquid. The gas cost is set by a Dutch auction. Served by the public Hyperliquid API."
 ---
 
 <Info>
-You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as the open-source node implementation does not support it yet. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
+You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as Hyperliquid's node software does not support it. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
 </Info>
 
 <Note>
 This endpoint requires signature authentication. See our comprehensive [Authentication via Signatures guide](/docs/hyperliquid-authentication-guide) for implementation details.
 </Note>
 
-Deploys a new spot token on Hyperliquid. Requires winning the spot pair deployment auction.
+Deploys a new spot token on Hyperliquid. The gas cost is set by a Dutch auction.
 
 <Visibility for="humans">
 <Check>
@@ -30,13 +30,17 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 
 * `action` (object, required) — The action object containing:
   * `type` (string) — Must be `"spotDeploy"`
-  * `config` (object) — Spot token deployment configuration
+  * One deployment step, as a field named after it: `registerToken2`, `userGenesis`, `genesis`, `registerSpot`, `registerHyperliquidity`, `setDeployerTradingFeeShare`, `enableQuoteToken`, or `enableAlignedQuoteToken`
 * `nonce` (number, required) — Current timestamp in milliseconds (must be recent)
 * `signature` (object, required) — EIP-712 signature of the action
 
 ### Optional parameters
 
 * `vaultAddress` (string, optional) — Address when trading on behalf of a vault or subaccount
+
+## Deployment auction
+
+`registerToken2` takes part in the token deployment auction. `maxGas` is the most you pay, in wei of HYPE (1 HYPE = 10^8 wei), and the price never falls below 500 HYPE. Read the current price from [spotDeployState](/reference/hyperliquid-info-spotdeploystate) first. `registerSpot` for a pair of existing tokens uses a separate auction; see [spotPairDeployAuctionStatus](/reference/hyperliquid-info-spot-pair-deploy-auction-status). For the fields of each step, see [Deploying HIP-1 and HIP-2 assets](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/deploying-hip-1-and-hip-2-assets) in the Hyperliquid docs.
 
 ## Returns
 
@@ -53,7 +57,18 @@ Returns an object with the action status:
 curl -X POST https://api.hyperliquid.xyz/exchange \
   -H "Content-Type: application/json" \
   -d '{
-    "action": {"type": "spotDeploy"},
+    "action": {
+      "type": "spotDeploy",
+      "registerToken2": {
+        "spec": {
+          "name": "TEST0",
+          "szDecimals": 2,
+          "weiDecimals": 8
+        },
+        "maxGas": 100000000000,
+        "fullName": "Test token example"
+      }
+    },
     "nonce": 1234567890123,
     "signature": {...}
   }'
@@ -70,11 +85,11 @@ exchange = Exchange(wallet, constants.MAINNET_API_URL)
 
 # Step 1 of the spot deploy flow: register the token (registerToken2)
 result = exchange.spot_deploy_register_token(
-    token_name="USDC",
-    sz_decimals=8,
+    token_name="TEST0",
+    sz_decimals=2,
     wei_decimals=8,
-    max_gas=1000000,
-    full_name="USD Coin",
+    max_gas=100000000000,
+    full_name="Test token example",
 )
 print(result)
 ```
@@ -93,12 +108,12 @@ const client = new hl.ExchangeClient({ transport, wallet });
 const result = await client.spotDeploy({
   registerToken2: {
     spec: {
-      name: "USDC",
-      szDecimals: 8,
+      name: "TEST0",
+      szDecimals: 2,
       weiDecimals: 8,
     },
-    maxGas: 1000000,
-    fullName: "USD Coin",
+    maxGas: 100000000000,
+    fullName: "Test token example",
   },
 });
 console.log(result);
@@ -108,7 +123,7 @@ console.log(result);
 
 ## Use case
 
-* **Spot deploy** — Deploys a new spot token on Hyperliquid. Requires winning the spot pair deployment auction.
+* **Spot deploy** — Deploys a new spot token on Hyperliquid. The gas cost is set by a Dutch auction.
 
 <Warning>
 Always ensure your system clock is synchronized. Nonce must be within a reasonable time window of the current server time or the request will be rejected.

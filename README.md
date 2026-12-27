@@ -15,7 +15,7 @@ Browse and search [docs.chainstack.com](https://docs.chainstack.com/) as you wou
 * Page menu — every page has a menu to copy or view it as Markdown, open it in ChatGPT, Claude, Perplexity, or Grok, or connect it to Cursor or VS Code.
 * This repository — it's public, so agents can read the MDX source directly.
 
-The docs-only [Developer Portal MCP server](https://docs.chainstack.com/docs/developer-portal-mcp-server) at `https://docs.chainstack.com/mcp` still works but is deprecated in favor of the Chainstack MCP server.
+The docs-only MCP server at `https://docs.chainstack.com/mcp` still works but is deprecated in favor of the [Chainstack MCP server](https://docs.chainstack.com/docs/chainstack-mcp-server).
 
 ## Contributing
 
@@ -195,7 +195,7 @@ Relevant tables (updated on every master list change):
 * `nodes-clouds-regions-and-locations.mdx`
 * `protocols-networks.mdx`
 
-When regenerating the tables, use the current product node-type names — **Global Node** (the `global` node type), **Dedicated Node**, and **Trader Node**. Do **not** emit **Elastic** (the deprecated name for Global Node): in `protocols-networks.mdx` the **Support** column reads `Global Node, Dedicated` and the availability headers are `Global Node Mainnet Support` / `Global Node Testnet Support`.
+When regenerating the tables, use the current product node-type names — **Global Node** (the `global` node type) and **Dedicated Node**. Trader Nodes were deprecated on December 1, 2026, so do not emit them. Do **not** emit **Elastic** (the deprecated name for Global Node): in `protocols-networks.mdx` the **Support** column reads `Global Node, Dedicated` and the availability headers are `Global Node Mainnet Support` / `Global Node Testnet Support`.
 
 ### Self-Hosted deployments master list
 

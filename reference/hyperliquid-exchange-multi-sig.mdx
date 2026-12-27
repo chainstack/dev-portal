@@ -5,7 +5,7 @@ description: "Submits or signs a multi-signature action for a multi-sig account.
 ---
 
 <Info>
-You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as the open-source node implementation does not support it yet. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
+You can only use this endpoint on the official Hyperliquid public API. It is not available through Chainstack, as Hyperliquid's node software does not support it. See [Hyperliquid methods](/docs/hyperliquid-methods) for the full availability breakdown.
 </Info>
 
 <Note>
@@ -30,8 +30,12 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 
 * `action` (object, required) — The action object containing:
   * `type` (string) — Must be `"multiSig"`
-  * `signatureChainId` (string) — Chain ID for signature
-  * `payload` (object) — The action payload to sign
+  * `signatureChainId` (string) — Chain ID used for signing, in hexadecimal format
+  * `signatures` (array) — Signatures of the authorized users over the inner action, each with `r`, `s`, and `v`
+  * `payload` (object) — The inner action and who it is for:
+    * `multiSigUser` (string) — Address of the multi-sig user
+    * `outerSigner` (string) — Address of the authorized user that sends the action, in lowercase
+    * `action` (object) — The action to perform, such as an order
 * `nonce` (number, required) — Current timestamp in milliseconds (must be recent)
 * `signature` (object, required) — EIP-712 signature of the action
 
@@ -54,7 +58,29 @@ Returns an object with the action status:
 curl -X POST https://api.hyperliquid.xyz/exchange \
   -H "Content-Type: application/json" \
   -d '{
-    "action": {"type": "multiSig"},
+    "action": {
+      "type": "multiSig",
+      "signatureChainId": "0x66eee",
+      "signatures": [
+        {
+          "r": "0x...",
+          "s": "0x...",
+          "v": 27
+        },
+        {
+          "r": "0x...",
+          "s": "0x...",
+          "v": 28
+        }
+      ],
+      "payload": {
+        "multiSigUser": "0x0000000000000000000000000000000000000001",
+        "outerSigner": "0x0000000000000000000000000000000000000002",
+        "action": {
+          "type": "scheduleCancel"
+        }
+      }
+    },
     "nonce": 1234567890123,
     "signature": {...}
   }'
@@ -75,11 +101,13 @@ multi_sig_user = "0xMULTI_SIG_ACCOUNT_ADDRESS"
 nonce = int(time.time() * 1000)
 
 # inner_action is the action the multi-sig account performs (for example, an order).
-inner_action = {"type": "scheduleCancel", "time": None}
+inner_action = {"type": "scheduleCancel"}
 
 # signatures collected from each authorized signer of the multi-sig account.
 signatures = [
-    # sign_multi_sig_inner_action(...) output per signer
+    # One per signer: sign_multi_sig_l1_action_payload(...) for L1 actions, or
+    # sign_multi_sig_user_signed_action_payload(...) for user-signed actions,
+    # both from hyperliquid.utils.signing
 ]
 
 result = exchange.multi_sig(

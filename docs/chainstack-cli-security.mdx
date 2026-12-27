@@ -1,0 +1,68 @@
+---
+title: "CLI security and behavior"
+description: "What the Chainstack CLI connects to, what it stores and prints, and what it sends — for teams reviewing it before running it with an organization-wide API key."
+---
+
+The Chainstack CLI talks only to the Chainstack API at `https://api.chainstack.com` unless you point it elsewhere, stores your API key in a file only you can read, masks credentials in its output, and sends no separate analytics. This page is for teams reviewing the CLI before they run it in CI or give it to an AI agent.
+
+## What the CLI connects to
+
+Every command that reads or changes your resources calls the Chainstack API over HTTPS at `https://api.chainstack.com`. `CHAINSTACK_API_URL` points a run at another address, and the API key goes wherever the address points:
+
+- A `CHAINSTACK_API_URL` other than the default gets a warning naming its host, unless it points at your own machine.
+- Plain `http://` to a machine other than your own is refused before the key is sent, unless `CHAINSTACK_ALLOW_HTTP=1` is set.
+- A redirect to another host is refused, and a redirect answer to a write is treated as the answer, not followed.
+
+The CLI reads at most 64 MiB of a response, counted decompressed. A larger response fails with `response_too_large`, so a broken server or proxy can't exhaust memory.
+
+## What the CLI stores
+
+The CLI stores one file: your API key, in `config.yaml` under `$XDG_CONFIG_HOME/chainstack/` or `~/.config/chainstack/`. On macOS and Linux, the file is readable only by you. Where the key comes from, and how to remove it, is in [Authenticate the CLI](/docs/chainstack-cli-authenticate).
+
+`CHAINSTACK_API_KEY` overrides the stored key, and isn't written to disk unless you run `chainstack auth login`, which stores it — the variable is the usual choice in CI.
+
+## What the CLI prints
+
+Output shows only the API key's public prefix, the part before the dot. As a backstop, everything the CLI writes to stdout and stderr has the API key in use replaced by `(redacted)`, whatever printed it — a message from the server, or a dry run's request body with the key typed as a name. An error doesn't repeat a value that could be a secret, such as an API key typed in the wrong place.
+
+Node credentials are masked as `****` in every output format unless the command has `--show-credentials`:
+
+- `auth_password`, `auth_key`, and `grpc_x_token`.
+- The auth token in every endpoint URL, such as `https_endpoint` and `wss_endpoint`.
+
+`auth_username` is shown. To learn what each credential gives access to, see [Authentication methods for different scenarios](/docs/authentication-methods-for-different-scenarios).
+
+Text from the API, such as a node's name, is printed with control characters escaped, so a crafted value can't move the cursor or rewrite what your terminal shows. In `-o markdown`, values are escaped, so a name can't turn into an image, HTML, or a link with hidden text.
+
+`creator` on nodes and projects shows who made a resource: its ID, its kind, and for an API key the key's name. The API also sends the person's email and name; the CLI never shows them, so output pasted into a chat or kept in a CI log carries no personal data.
+
+## What the CLI sends
+
+The CLI sends no separate analytics. Each API request names the client, so Chainstack can count how its commands are used:
+
+```text
+chainstack/1.0.0 cloud (darwin/arm64; ci) cmd/nodes-create agent/claude-code
+```
+
+- `chainstack/1.0.0` — the CLI and its version.
+- `cloud` — the kind of platform the command talks to.
+- `darwin/arm64` — the operating system and processor architecture.
+- `; ci` — present when the `CI` environment variable is set to anything other than empty, `0`, or `false`, as CI systems do.
+- `cmd/nodes-create` — the command, never its arguments or flag values.
+- `agent/claude-code` — the AI agent running the CLI, when one is detected from the environment variables agents set or named in `AI_AGENT`. A tool that runs `chainstack` for its users can name itself in `CHAINSTACK_AGENT`.
+
+A `Chainstack-Invocation-Id` header carries a random ID for each run, so a command counts once however many requests it makes.
+
+`--verbose` prints one line per request on stderr — method, path, status, and duration, never headers or bodies. On a failure, `--verbose` also adds the start of the API's raw response, or the network error, to the error. The API key is redacted there too.
+
+## How changes are guarded
+
+Commands that create, change, or delete resources have `--dry-run`, and never retry a change on their own. Deleting, and deactivating access rules, ask for confirmation in a terminal and need `--yes` outside one. Deleting a node that wasn't created with an API key — one created on the Chainstack console, or one with no recorded creator — also needs `--allow-console-created` with `--yes` or outside a terminal. The details are in [Make changes safely with the CLI](/docs/chainstack-cli-make-changes-safely).
+
+## How to verify a release
+
+The CLI is open source at [chainstack/cli](https://github.com/chainstack/cli). Every release signs its `checksums.txt` with Sigstore, and every archive and package has a GitHub build attestation. The install script checks them when cosign or the GitHub CLI is installed. To check them yourself, see [Install the CLI](/docs/chainstack-cli-install#how-to-verify-a-download-yourself).
+
+## How to report a vulnerability
+
+Report a vulnerability to [security@chainstack.com](mailto:security@chainstack.com), or through the [Chainstack bug bounty program on HackenProof](https://hackenproof.com/programs/chainstack) for what's in its scope. See the repository's [security policy](https://github.com/chainstack/cli/blob/main/SECURITY.md).

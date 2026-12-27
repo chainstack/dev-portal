@@ -28,15 +28,19 @@ For global plan RPS limits across all other protocols, see [Requests per second 
 
 ## EVM Range limits
 
-For `eth_newFilter` requests, Developer subscription plan users get capped at 10,000 blocks per request.
+`eth_getLogs` caps the block range of a request, counted as `toBlock − fromBlock`. The cap depends on your plan and, on Ethereum Mainnet, on whether the request filters by address or topics:
 
-For the `eth_getLogs`, the caps are:
+| Plan | `eth_getLogs` block range cap |
+| --- | --- |
+| Developer | 100 blocks |
+| Growth, Pro | 10,000 blocks |
+| Business, Enterprise, Pay-as-you-go | 10,000 blocks. On Ethereum Mainnet, 100,000 blocks for a request with an `address` or `topics` filter |
 
-- Developer plan — 100 blocks
-- Growth plan — 10,000 blocks
-- Pro plan — 10,000 blocks
-- Business plan — 10,000 blocks
-- Enterprise — 10,000 blocks. Customization available on request.
+When `fromBlock` is omitted, the range counts from block 0, so an `eth_getLogs` request such as `{}` or `{"toBlock": "latest"}` exceeds the cap on every plan. Always set `fromBlock`. An omitted `toBlock` counts as `latest`.
+
+An empty filter, such as `"topics": [[null]]`, doesn't count as a filter. On the Developer plan, `eth_newFilter` has the same 100-block cap. Enterprise customization is available on request.
+
+On Ethereum Mainnet, `eth_getLogs` costs request units by the width of its range. See [How eth_getLogs is billed on Ethereum Mainnet](/docs/request-units#how-eth_getlogs-is-billed-on-ethereum-mainnet).
 
 A wider range returns `-32602` `Block range limit exceeded`. This is a different error from `-32002`, which the Developer plan returns for archive data. See [Block range and archive errors](/docs/understanding-eth-getlogs-limitations#block-range-and-archive-errors).
 
@@ -46,9 +50,25 @@ A wider range returns `-32602` `Block range limit exceeded`. This is a different
 
 Need a larger range? [Dedicated Nodes](/docs/dedicated-node) support custom block-range limits on request.
 
+## EVM log filter size limits
+
+On the mainnets in the table, an `eth_getLogs` request accepts at most 1,000 addresses and at most 1,000 values in each topic position. The limit is the same on every plan and doesn't depend on the block range. A longer list returns `-32602`:
+
+| Network | Error message |
+| --- | --- |
+| Arbitrum, Base, BNB Smart Chain, Ethereum, Polygon, Robinhood Chain | `exceed maximum address limit 1000` or `exceed maximum topic limit 1000` |
+| Cronos | `exceed max addresses` or `exceed max topics` |
+| Gnosis Chain | `query exceeds the maximum of 1000 addresses or topics per search position` |
+| TRON (JSON-RPC) | `exceed max addresses: 1000` or `exceed max topics: 1000` |
+| ZKsync Era | `Too many filter addresses in request` or `Too many filter topics in one position in request` |
+
+On some networks, `eth_newFilter` and `eth_subscribe` to `logs` reject a longer list too, with `-32602` or `-32000`.
+
+On any network, keep each list to 1,000 entries so that the same code works everywhere. See [Split a long address or topic list](/docs/understanding-eth-getlogs-limitations#split-a-long-address-or-topic-list).
+
 ## EVM `eth_getProof` history limits
 
-`eth_getProof` returns a proof only for blocks inside the node's proof history. On Global Nodes that history is fixed per network, and a request for an older block returns an error instead of a proof. A proof for a block 127 or more blocks behind the tip is also an archive request and costs 2 RUs — see [Full vs archive by protocol](/docs/request-units#full-vs-archive-by-protocol).
+`eth_getProof` returns a proof only for blocks inside the node's proof history. On Global Nodes that history is fixed per network, and a request for an older block returns an error instead of a proof. A proof for a block 127 or more blocks behind the tip is also an archive request and costs 2 RUs — see [Full vs archive by protocol](/docs/request-units#full-vs-archive-by-protocol). The Developer plan doesn't include archive data, so the same request returns `-32002` there.
 
 | Global Node network | Blocks with proofs | Error for an older block |
 | --- | --- | --- |
@@ -60,7 +80,8 @@ Need a larger range? [Dedicated Nodes](/docs/dedicated-node) support custom bloc
 | BNB Smart Chain | Blocks less than 127 behind the tip | `-32602` `distance to target block exceeds maximum proof window` |
 | Polygon | Blocks less than 127 behind the tip | `-32000` `missing trie node` |
 | Elysium | Blocks less than 127 behind the tip | `-32000` `historical state <state root> is not available` |
-| Kaia, opBNB | Blocks less than 127 behind the tip — these Global Nodes run in full mode only | `-32002` |
+| Gnosis Chain Mainnet | At least the latest 128 blocks | `-32000` `old data not available due to pruning` |
+| Gnosis Chain Chiado, Kaia, opBNB | Blocks less than 127 behind the tip — these Global Nodes run in full mode only | `-32002` |
 | Arbitrum, Robinhood Chain Mainnet | About the latest 128 blocks | `-32000` `missing trie node` |
 | Cronos | Recent blocks only — older state is pruned | `-32000` `target version is pruned` |
 | Arc, Base, Berachain, Celo, Ink, Optimism, Plasma, Ronin, Tempo, Unichain, World Chain, Zora | The latest block only (`latest`) | `-32602` `distance to target block exceeds maximum proof window` |
@@ -157,11 +178,8 @@ The following per-method RPS limits apply to Solana Mainnet [Global Nodes](/docs
 | `getBlock` | 400 |
 | `getTokenSupply` | 500 |
 | `getMultipleAccounts` | 300 |
-| `getSupply` | 300 |
 | `getTokenAccountsByOwner` | 150 |
 | `getProgramAccounts` | Depends on the program size and on filters — see [getProgramAccounts limits](#getprogramaccounts-limits) |
-| `getLargestAccounts` | 0 — available on [Dedicated Nodes](/docs/dedicated-node) only |
-| `getTokenLargestAccounts` | 0 — available on [Dedicated Nodes](/docs/dedicated-node) only |
 
 <Note>
 The `getConfirmedBlock` method was removed in Agave 2.0 and returns `Method not found` on current validators. Use [`getBlock`](/reference/solana-getblock) instead.
@@ -190,14 +208,14 @@ The following rules also apply:
 
 - A program without an assigned size tier, such as a recently deployed program, is limited to 2 RPS with or without filters.
 - Requests to some high-traffic programs at `finalized` or `confirmed` commitment are served from a cache under separate per-program limits instead of the size tiers.
-- Unfiltered requests to the SPL Token Program (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`), Token-2022 (`TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`), and Kin (`kinXdEcpDQeHPEuQnqmUgtYykqKGVFq6CeVX5iAHJq6`) are rejected with error `-32602` — see [getProgramAccounts filters](/reference/solana-getprogramaccounts#filters). The SPL Token Program and Kin are also [excluded from indexing](#solana-accounts-excluded-from-indexing).
+- Unfiltered requests to the SPL Token Program (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`), Token-2022 (`TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`), and Kin (`kinXdEcpDQeHPEuQnqmUgtYykqKGVFq6CeVX5iAHJq6`) are rejected with error `-32602` — see [getProgramAccounts filters](/reference/solana-getprogramaccounts#filters).
 - A request over the limit returns HTTP `429` with JSON-RPC error `-32005`.
 
 ## Solana scan method limits
 
 The account-scan methods — [`getProgramAccounts`](/reference/solana-getprogramaccounts), [`getTokenAccountsByOwner`](/reference/solana-gettokenaccountsbyowner), and [`getTokenAccountsByDelegate`](/reference/solana-gettokenaccountsbydelegate) — read across a program's accounts, which on a large program can be hundreds of millions of accounts. To keep one heavy scan from tying up a node, Solana Mainnet Global Nodes run each scan under a 60-second execution-time limit and a per-request memory limit, and run a limited number of scans at once. A scan that waits more than 15 seconds for a free scan slot is dropped without running.
 
-[`getSupply`](/reference/solana-getsupply) normally answers without a scan; in rare cases, such as right after a node restart, it scans under these limits.
+[`getSupply`](/reference/solana-getsupply) normally answers without a scan; in rare cases, such as right after a node restart, it scans under these limits. [`getLargestAccounts`](/reference/solana-getlargestaccounts) and [`getTokenLargestAccounts`](/reference/solana-gettokenlargestaccounts) answer without a scan.
 
 A scan that exceeds the execution-time or memory limit is aborted and returns error [`-32012`](/docs/error-reference#json-rpc-error-codes) rather than hanging:
 
@@ -214,19 +232,12 @@ To keep the scan within the limits, narrow the query — for example with `dataS
 
 A scan dropped from the queue also returns error `-32012`, with the message `scan aborted: scan abandoned after waiting Nms for a scan slot`, where `N` is the time the request spent queued in milliseconds. The scan never ran, so the same request can succeed later. Retry it with exponential backoff.
 
-## Solana accounts excluded from indexing
-
-The following Solana accounts are excluded from the `program-id` secondary index and cannot be queried with [`getProgramAccounts`](/reference/solana-getprogramaccounts). Use [`getTokenAccountsByOwner`](/reference/solana-gettokenaccountsbyowner) instead:
-
-- `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA` — SPL Token Program
-- `kinXdEcpDQeHPEuQnqmUgtYykqKGVFq6CeVX5iAHJq6` — Kin
-
 ## Solana method availability
 
 The following methods are available only on the paid plans:
 
 - `getProgramAccounts`
-- `getLargestAccounts` — this method is available only on [Dedicated Nodes](/docs/dedicated-node).
+- `getLargestAccounts`
 - `getSupply`
 - `getTokenAccountsByOwner`
 
