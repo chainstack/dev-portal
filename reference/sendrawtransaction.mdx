@@ -139,8 +139,32 @@ const ethers = require('ethers');
 const NODE_URL = "CHAINSTACK_NODE_URL";
 const provider = new ethers.JsonRpcProvider(NODE_URL);
 
-// ABI for the swapExactETHForTokens function
+// ABI for the getAmountsOut and swapExactETHForTokens functions
 const sushiRouterABI = [
+  {
+     "inputs":[
+        {
+           "internalType":"uint256",
+           "name":"amountIn",
+           "type":"uint256"
+        },
+        {
+           "internalType":"address[]",
+           "name":"path",
+           "type":"address[]"
+        }
+     ],
+     "name":"getAmountsOut",
+     "outputs":[
+        {
+           "internalType":"uint256[]",
+           "name":"amounts",
+           "type":"uint256[]"
+        }
+     ],
+     "stateMutability":"view",
+     "type":"function"
+  },
   {
      "inputs":[
         {
@@ -188,11 +212,14 @@ async function swapETHForToken(value, token, privateKey) {
   // Prepare the swap parameters
   const tokenToBuy = token;
   const amountOfETH = ethers.parseEther(value); // Convert the input value to Wei
-  const minAmountOfTokens = ethers.parseUnits('0'); // Set the minimum output token amount to 0, this means that you will always receive something. 
   const deadline = Math.floor(Date.now() / 1000) + 60 * 10; // Set the deadline to 10 minutes from now
 
   // Define the token path for the swap
   const path = ['0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270', tokenToBuy]; // WPOL to token to buy
+
+  // Get a quote and accept at most 1% less; if the price moves further, the swap reverts
+  const [, quotedAmount] = await sushiRouterContract.getAmountsOut(amountOfETH, path);
+  const minAmountOfTokens = quotedAmount * 99n / 100n;
 
   // Parameters for the transaction object
   const nonce = await wallet.getNonce();
@@ -267,9 +294,9 @@ You need your private key to sign the transaction; never share your private key 
 </Warning>
 
 
-In the `swapETHForToken` function, a new wallet is created using the provided `privateKey`. Then, the instance of the SushiSwap Router contract is obtained using its address and the ABI (Application Binary Interface) for the `swapExactETHForTokens` function. This function swaps a specified amount of POL for a token at the current market price.
+In the `swapETHForToken` function, a new wallet is created using the provided `privateKey`. Then, the instance of the SushiSwap Router contract is obtained using its address and the ABI (Application Binary Interface) for the `swapExactETHForTokens` function. This function swaps a specified amount of POL for a token at the pool's current price.
 
-The `tokenToBuy`, `amountOfETH`, `minAmountOfTokens`, and `deadline` variables are used to prepare the swap parameters. The `path` variable defines the input and output token path for the swap. The `nonce`, `gasPrice`, and the `transactionData` variables define the parameters for the transaction object and encode the `swapExactETHForTokens` function call with the specified parameters.
+The `tokenToBuy`, `amountOfETH`, `minAmountOfTokens`, and `deadline` variables are used to prepare the swap parameters. The `path` variable defines the input and output token path for the swap. The `getAmountsOut` function returns the amount of tokens that the swap would give at the current price, and `minAmountOfTokens` is set to 99% of that quote, so the swap reverts if the price moves by more than 1% before the transaction is included. The quote already includes the price impact of your trade, so check the liquidity of the pool before you change the token or the amount: in a small pool, even a valid quote can be far below the market price. The `nonce`, `gasPrice`, and the `transactionData` variables define the parameters for the transaction object and encode the `swapExactETHForTokens` function call with the specified parameters.
 
 The `gasLimit` variable is calculated based on the parameters, and the `chainId` variable is obtained for replay-protected (EIP-155) transactions. Then, the `transactionObject` variable is built, including the `to` address, the `value`, the `nonce`, the `gasPrice`, the `gasLimit`, the `data`, and the `chainId`.
 
