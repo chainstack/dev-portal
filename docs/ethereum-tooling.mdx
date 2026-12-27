@@ -231,9 +231,11 @@ Configure [Foundry](https://github.com/foundry-rs/foundry) to deploy contracts u
    CHAINSTACK_MAINNET_ENDPOINT=https://your-chainstack-mainnet-url
    CHAINSTACK_DEVNET_ENDPOINT=https://your-chainstack-devnet-url
 
-   PRIVATE_KEY_MAINNET=your-mainnet-private-key
-   PRIVATE_KEY_DEVNET=your-devnet-private-key
+   PRIVATE_KEY_MAINNET=0xyour-mainnet-private-key
+   PRIVATE_KEY_DEVNET=0xyour-devnet-private-key
    ```
+
+   Keep the `0x` prefix on the private keys, because the deployment script reads them as numbers.
 
    You need to load the environment variables into your shell session:
 
@@ -265,10 +267,10 @@ Configure [Foundry](https://github.com/foundry-rs/foundry) to deploy contracts u
      forge build
      ```
    </CodeGroup>
-4. To use the Chainstack endpoint for deployment, you can use the following command:
+4. To use the Chainstack endpoint for deployment, run `forge create` with `--broadcast`. Without `--broadcast`, the command only simulates the deployment.
    <CodeGroup>
      ```bash Bash
-     forge create --rpc-url ${CHAINSTACK_DEVNET_ENDPOINT} --private-key ${PRIVATE_KEY_DEVNET} src/YourContract.sol:YourContract
+     forge create --rpc-url ${CHAINSTACK_DEVNET_ENDPOINT} --private-key ${PRIVATE_KEY_DEVNET} src/YourContract.sol:YourContract --broadcast
      ```
    </CodeGroup>
 
@@ -312,7 +314,7 @@ Configure [Foundry](https://github.com/foundry-rs/foundry) to deploy contracts u
 
    <CodeGroup>
      ```bash Bash
-     forge script script/Deploy.s.sol:DeployScript --rpc-url devnet--broadcast
+     forge script script/Deploy.s.sol:DeployScript --rpc-url devnet --broadcast
      ```
    </CodeGroup>
 5. Interact with the blockchain using Cast. Use the following command to query the balance of an Ethereum address:
@@ -364,7 +366,7 @@ Configure [Hardhat](https://github.com/NomicFoundation/hardhat) to deploy contra
      require('dotenv').config();
 
      module.exports = {
-       solidity: "0.8.20", // Specify the required compiler version
+       solidity: "0.8.28", // Specify the required compiler version
        networks: {
          mainnet: {
            url: process.env.CHAINSTACK_MAINNET_ENDPOINT,
@@ -424,168 +426,71 @@ Configure [Hardhat](https://github.com/NomicFoundation/hardhat) to deploy contra
      npx hardhat run scripts/deploy.js --network devnet
      ```
    </CodeGroup>
+
 ### Scaffold-ETH 2
 
 Configure [Scaffold-ETH 2](https://github.com/scaffold-eth/scaffold-eth-2) to deploy contracts using Chainstack Ethereum nodes.
 
-1. Clone the Scaffold-ETH 2 repository
+1. Create a project and select **Hardhat** as the Solidity framework:
    <CodeGroup>
      ```bash Bash
-     git clone https://github.com/scaffold-eth/scaffold-eth-2.git
-     cd scaffold-eth-2
+     npx create-eth@latest
      ```
    </CodeGroup>
-2. Install dependencies
+2. In the project directory, create `packages/hardhat/.env` with your Chainstack endpoint:
    <CodeGroup>
      ```bash Bash
-     yarn install
+     CHAINSTACK_SEPOLIA_ENDPOINT=https://your-chainstack-sepolia-url
      ```
    </CodeGroup>
-3. Create a .env.local file in the root directory of your project
+3. In `packages/hardhat/hardhat.config.ts`, replace the `url` of the `sepolia` network:
+   <CodeGroup>
+     ```typescript TypeScript
+     sepolia: {
+       type: "http",
+       url: configVariable("CHAINSTACK_SEPOLIA_ENDPOINT"),
+       accounts: [deployerPrivateKey],
+     },
+     ```
+   </CodeGroup>
+4. Import the private key of your deployer account. Scaffold-ETH 2 stores the key in an encrypted Hardhat keystore.
    <CodeGroup>
      ```bash Bash
-     touch .env.local
+     yarn account:import
      ```
    </CodeGroup>
-4. Add your Chainstack endpoint and private key to the .env.local file
-   ```
-   CHAINSTACK_MAINNET_ENDPOINT=https://your-chainstack-mainnet-url
-   CHAINSTACK_DEVNET_ENDPOINT=https://your-chainstack-devnet-url
-
-   DEPLOYER_PRIVATE_KEY=your-private-key-here
-   ```
-
-   Note: by default, Scaffold-ETH 2 uses Alchemy RPC nodes and it assumes the config contains an Alchemy API key. We can override this setting Chainstack RPC nodes and updating some other configs.
-5. Modify the packages/hardhat/hardhat.config.ts file to configure the Chainstack endpoint. Locate the networks section and add or modify the configuration for the Chainstack networks
-   <CodeGroup>
-     ```javascript Bash
-     const config: HardhatUserConfig = {
-       solidity: "0.8.20", // Ensure to specify the correct Solidity version
-       networks: {
-         mainnet: {
-           url: process.env.CHAINSTACK_MAINNET_ENDPOINT || `https://eth-mainnet.g.alchemy.com/v2/${providerApiKey}`, // Use the Chainstack mainnet endpoint
-           // accounts: [process.env.DEPLOYER_PRIVATE_KEY_MAINNET as string], // Mainnet private key
-         },
-         sepolia: {
-           url: process.env.CHAINSTACK_DEVNET_ENDPOINT || `https://eth-sepolia.g.alchemy.com/v2/${providerApiKey}`, // Use the Chainstack devnet endpoint
-           // accounts: [process.env.DEPLOYER_PRIVATE_KEY_DEVNET as string], // Devnet private key
-         },
-         // ... other network configurations
-       },
-     };
-     ```
-   </CodeGroup>
-6. Compile contracts using Hardhat
+5. Deploy the contracts:
    <CodeGroup>
      ```bash Bash
-     cd packages/hardhat
-     yarn hardhat compile
-     ```
-   </CodeGroup>
-7. To deploy your contracts using the Chainstack endpoint, run
-   <CodeGroup>
-     ```bash
      yarn deploy --network sepolia
      ```
    </CodeGroup>
-8. To start the Next.js app with the Chainstack configuration
+6. In `packages/nextjs/scaffold.config.ts`, set the network and the endpoint of the web app:
    <CodeGroup>
-     ```bash
+     ```typescript TypeScript
+     targetNetworks: [chains.sepolia],
+     rpcOverrides: {
+       [chains.sepolia.id]: "https://your-chainstack-sepolia-url",
+     },
+     ```
+   </CodeGroup>
+
+   The web app sends requests from the browser, so its users can see this endpoint. Use a separate node for the web app and [restrict access to it](/docs/best-practices-for-securing-your-chainstack-endpoint).
+7. Start the web app:
+   <CodeGroup>
+     ```bash Bash
      yarn start
      ```
    </CodeGroup>
-### Truffle (no longer maintained)
 
-Configure [Truffle](https://github.com/trufflesuite/truffle) to deploy contracts using Chainstack Ethereum nodes.
-
-1. Install Truffle and other dependencies
-   <CodeGroup>
-     ```bash
-     # Initialize a new npm project
-     npm init -y
-
-     # Install Truffle as a local development dependency
-     npm install --save-dev truffle @truffle/hdwallet-provider dotenv
-     ```
-   </CodeGroup>
-2. Configure environment in Truffle
-   Initialize a new Truffle project:
-
-   <CodeGroup>
-     ```bash Bash
-     npx truffle init
-     ```
-   </CodeGroup>
-
-   Create a `.env` file in your project root and add your Chainstack endpoint and private key:
-
-   ```bash Bash
-   CHAINSTACK_MAINNET_ENDPOINT=https://your-chainstack-mainnet-url
-   CHAINSTACK_DEVNET_ENDPOINT=https://your-chainstack-devnet-url
-
-   PRIVATE_KEY_MAINNET=your-mainnet-private-key
-   PRIVATE_KEY_DEVNET=your-devnet-private-key
-   ```
-
-   Update your `truffle-config.js` file to use the Chainstack endpoint:
-
-   <CodeGroup>
-     ```javascript Javascript
-     require('dotenv').config();
-     const HDWalletProvider = require('@truffle/hdwallet-provider');
-
-     module.exports = {
-       networks: {
-         // Configuration for Mainnet
-         mainnet: {
-           provider: () => new HDWalletProvider(process.env.PRIVATE_KEY_MAINNET, process.env.CHAINSTACK_MAINNET_ENDPOINT),
-           network_id: 1,       // Mainnet's network ID
-         },
-         // Configuration for Devnet
-         devnet: {
-           provider: () => new HDWalletProvider(process.env.PRIVATE_KEY_DEVNET, process.env.CHAINSTACK_DEVNET_ENDPOINT),
-           network_id: 11155111,    // Sepolia
-         },
-       },
-       compilers: {
-         solc: {
-           version: "0.8.20",  // Specify the Solidity compiler version
-         },
-       },
-     };
-     ```
-   </CodeGroup>
-3. Create a migration script in the migrations folder to deploy your contract (migrations/1_deploy_contract_name.js)
-   <CodeGroup>
-     ```javascript Javascript
-     // Import your contract artifact
-     const YourContract = artifacts.require("CONTRACT_NAME");
-
-     module.exports = function (deployer) {
-       deployer.deploy(YourContract);
-     };
-     ```
-   </CodeGroup>
-4. Compile the contracts
-   <CodeGroup>
-     ```jsx Bash
-     npx truffle compile
-     ```
-   </CodeGroup>
-5. To deploy your contract using the Chainstack endpoint, run
-   <CodeGroup>
-     ```bash Bash
-     truffle migrate --network devnet
-     ```
-   </CodeGroup>
 ### Ape
 
 Configure [Ape Framework](https://github.com/ApeWorX/ape) to deploy contracts using Chainstack Ethereum nodes. Before performing the following steps, you can set up and activate a virtual environment.
 
-1. Install Ape and dependencies
+1. Install Ape and its Solidity compiler plugin
    <CodeGroup>
      ```bash Bash
-     pip install eth-ape
+     pip install eth-ape ape-solidity
      ```
    </CodeGroup>
 2. Configure environment in Ape
@@ -659,97 +564,5 @@ Configure [Ape Framework](https://github.com/ApeWorX/ape) to deploy contracts us
    <CodeGroup>
      ```bash Bash
      ape run scripts/deploy.py --network ethereum:sepolia
-     ```
-   </CodeGroup>
-### Brownie
-
-Configure [Brownie](https://github.com/eth-brownie/brownie) to deploy contracts using Chainstack Ethereum nodes.
-
-1. Create a Python virtual environment and install Brownie
-   ```bash Bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows, use venv\Scripts\activate
-
-   pip install eth-brownie
-   ```
-2. Configure environment in Brownie
-   Create a new Brownie project (add `--force` if a folder is not empty):
-
-   <CodeGroup>
-     ```bash Bash
-     brownie init
-     ```
-   </CodeGroup>
-
-   In your project directory, create a `.env` file and add your Chainstack endpoint and private key:
-
-   ```bash Bash
-   CHAINSTACK_MAINNET_ENDPOINT=https://your-chainstack-mainnet-url
-   CHAINSTACK_DEVNET_ENDPOINT=https://your-chainstack-devnet-url
-
-   PRIVATE_KEY_MAINNET=your-mainnet-private-key
-   PRIVATE_KEY_DEVNET=your-devnet-private-key
-   ```
-
-   Ensure that your terminal session loads these environment variables. You can manually source the .env file:
-
-   <CodeGroup>
-     ```bash Bash
-     source .env
-     ```
-   </CodeGroup>
-
-   Update the `brownie-config.yaml` file in your project root:
-
-   <CodeGroup>
-     ```yaml yaml
-     dotenv: .env
-
-     networks:
-       default: development
-
-       chainstack-mainnet:
-         host: ${CHAINSTACK_MAINNET_ENDPOINT}
-         chainid: 1
-         explorer: https://etherscan.io
-
-       chainstack-devnet:
-         host: ${CHAINSTACK_DEVNET_ENDPOINT}
-         chainid: 1337  # Example chain ID for devnet; adjust if different
-     ```
-   </CodeGroup>
-
-   Add a custom network to Brownie's network list:
-
-   <CodeGroup>
-     ```bash Bash
-     brownie networks add Ethereum chainstack-mainnet host=${CHAINSTACK_MAINNET_ENDPOINT} chainid=1
-     brownie networks add Ethereum chainstack-devnet host=${CHAINSTACK_DEVNET_ENDPOINT} chainid=1337
-     ```
-   </CodeGroup>
-
-   To use your private key for deployments, you can create a `scripts/deploy.py` file:
-
-   <CodeGroup>
-     ```python Python
-     import os
-     from brownie import accounts, Counter  # Replace 'Counter' with your contract's class name
-
-     def main():
-         # Load the deployer's account using the private key from the environment variable
-         acct = accounts.add(os.getenv("PRIVATE_KEY_DEVNET"))  # Use PRIVATE_KEY_MAINNET for mainnet
-
-         # Deploy the contract (Replace 'Counter' with the actual name of your contract)
-         contract = Counter.deploy({'from': acct})
-
-         # Output the contract address and transaction hash
-         print(f"Contract deployed at: {contract.address}")
-         print(f"Transaction hash: {contract.tx.txid}")
-     ```
-   </CodeGroup>
-3. To deploy your contracts using the Chainstack endpoint, run
-   <CodeGroup>
-     ```bash Bash
-     brownie run scripts/deploy.py --network chainstack-devnet
      ```
    </CodeGroup>
