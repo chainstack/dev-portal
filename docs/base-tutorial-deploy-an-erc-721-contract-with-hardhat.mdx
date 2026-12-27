@@ -86,11 +86,11 @@ This will create a new Node project.
   Check out [Web3 node.js: From zero to a full-fledged project](/docs/web3-nodejs-from-zero-to-a-full-fledged-project) to learn more about creating a Node project.
 </Info>
 
-Then run the following to install Hardhat:
+Then run the following to install Hardhat 2 and the toolbox plugin:
 
 <CodeGroup>
   ```shell Shell
-  npm install --save-dev hardhat
+  npm install --save-dev hardhat@hh2 @nomicfoundation/hardhat-toolbox@hh2
   ```
 </CodeGroup>
 
@@ -98,7 +98,7 @@ When Hardhat is installed, initialize a Hardhat project:
 
 <CodeGroup>
   ```shell Shell
-  npx hardhat
+  npx hardhat init
   ```
 </CodeGroup>
 
@@ -139,12 +139,15 @@ Delete the default code in the file and replace it with the following:
   require('dotenv').config();
 
   module.exports = {
-    solidity: "0.8.18",
+    solidity: {
+      version: "0.8.28",
+      settings: { evmVersion: "cancun" },
+    },
     defaultNetwork: "base_testnet",
     networks: {
       base_testnet: {
           url: `${process.env.CHAINSTACK_ENDPOINT}`,
-          accounts: [process.env.YOUR_PRIVATE_KEY]
+          accounts: [process.env.PRIVATE_KEY]
       },
   },
 
@@ -157,12 +160,12 @@ Let's break down what each part of the file does:
 * `require("@nomicfoundation/hardhat-toolbox");` imports the Hardhat Toolbox plugin, which provides several useful tools and utilities for Hardhat projects.
 * `require("dotenv").config();` loads environment variables from a `.env` file using the `dotenv` package.
 * `module.exports = { ... }` exports a JavaScript object containing the configuration for the Hardhat project.
-* `solidity: "0.8.18",` sets the Solidity compiler version to 0.8.18.
+* `solidity: { ... }` sets the Solidity compiler version to 0.8.28 and the EVM version to Cancun, which the OpenZeppelin contracts need.
 * `networks: { ... }` defines the network configurations for the Hardhat project.
 * `defaultNetwork: { ... }` defines the default network that Hardhat will use.
 * `base_testnet: { ... }` defines the configuration for the `base` network.
 * `url: ${process.env.CHAINSTACK_ENDPOINT},` sets the RPC URL for the Base network.
-* `accounts: [process.env.YOUR_PRIVATE_KEY],` sets the accounts for the `base` network using the `PRIVATE_KEY` environment variable. This will allow the Hardhat project to deploy contracts and interact with the Base Testnet using the specified private key.
+* `accounts: [process.env.PRIVATE_KEY],` sets the accounts for the `base` network using the `PRIVATE_KEY` environment variable. This will allow the Hardhat project to deploy contracts and interact with the Base Testnet using the specified private key.
 
 ### Develop an ERC-721 smart contract with OpenZeppelin
 
@@ -173,23 +176,19 @@ In the root directory, you will find a directory named `contracts`. Create a new
 <CodeGroup>
   ```sol CBS.sol
   // SPDX-License-Identifier: MIT
-  pragma solidity ^0.8.18;
+  pragma solidity ^0.8.24;
 
   import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
   import "@openzeppelin/contracts/token/ERC721/extensions/ERC721Burnable.sol";
   import "@openzeppelin/contracts/access/Ownable.sol";
-  import "@openzeppelin/contracts/utils/Counters.sol";
 
   contract ChainBase is ERC721, ERC721Burnable, Ownable {
-      using Counters for Counters.Counter;
+      uint256 private _nextTokenId;
 
-      Counters.Counter private _tokenIdCounter;
-
-      constructor() ERC721("ChainBase", "CBS") {}
+      constructor() ERC721("ChainBase", "CBS") Ownable(msg.sender) {}
 
       function safeMint(address to) public onlyOwner {
-          uint256 tokenId = _tokenIdCounter.current();
-          _tokenIdCounter.increment();
+          uint256 tokenId = _nextTokenId++;
           _safeMint(to, tokenId);
       }
   }
@@ -208,7 +207,7 @@ Then install the OpenZeppelin package in your project:
 
 ### Create and run the deployment script
 
-In the `scripts` directory inside the root of your project, you will find a file named `deploy.js`. Replace its content with the following:
+In the root of your project, create a directory named `scripts`. In it, create a file named `deploy.js` with the following content:
 
 <CodeGroup>
   ```js deploy.js
