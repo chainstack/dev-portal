@@ -1,11 +1,11 @@
 ---
 title: "Ronin: on-chain meta racing game"
-description: "Build an on-chain meta racing game on Ronin with Chainstack. Learn block hash predictions, $RON staking, Foundry deployment, and Web3 gaming mechanics."
+description: "Build an on-chain meta racing game on Ronin with Chainstack. Learn block hash predictions, RON staking, Foundry deployment, and Web3 gaming mechanics."
 ---
 
 **TLDR:**
 * Ronin is an EVM protocol tailored for Web3 gaming, here used to build a meta racing game called *Race the Ronin Chain*.
-* Players deposit $RON, predict parts of block hashes, and win if their predictions match the actual chain blocks over a 50-block race.
+* Players deposit RON, predict parts of block hashes, and win if their predictions match the actual chain blocks over a 50-block race.
 * Computation for determining winners is done off-chain for efficiency, with final results submitted on-chain by the contract owner.
 * The mechanics showcase a blend of on-chain transparency and off-chain checks, making for a fun yet cost-effective Web3 game experiment.
 
@@ -15,7 +15,7 @@ Ronin is an EVM protocol purpose-built to serve the unique needs of the gaming i
 
 A purpose-built blockchain protocol needs a purpose built blockchain game — and that's what we created here.
 
-The game is called *Race the Ronin Chain*. Here is the [full game repo on Chainstacklabs](https://github.com/akegaviar/race-ronin-chain).
+The game is called *Race the Ronin Chain*. This tutorial includes all the code: the contract, its tests, and the scripts that run a race.
 
 <Warning>
   ### NFP
@@ -32,10 +32,10 @@ It's a *meta* racing game because you run the game on the system you race on. Th
 * Anyone can create a race on the contract
 * A race is a range of 50 blocks
 * A number of players can enter the created race
-* When entering a race, the players commit a up to 50 of 3-character hash values or slots called *predictions*
+* When entering a race, the players commit up to 50 of 3-character hash values or slots called *predictions*
 * The game mechanics is that if there's a match of one of the committed 3-character values with a 64-character block hash in the range of 50 blocks race range, the player advances one step forward
 * The player that advances the most by the end of the race (i.e. gets the most predictions right), wins
-* There's also other stuff like: when entering a race, each player pays the entrance fee of 1 $RON; the winner gets all of the players' $RON; and the treasury keeps 1% on each win
+* There's also other stuff like: when entering a race, each player pays the entrance fee of 1 RON; the winner gets all of the players' RON; and the treasury keeps 1% on each win
 
 Interested? Let's run through all the details.
 
@@ -43,50 +43,404 @@ Interested? Let's run through all the details.
 
 * [Chainstack account](https://console.chainstack.com/) to deploy a Ronin node.
 * [Foundry](https://getfoundry.sh/) to compile, test, and deploy the contract.
-* [web3.py](https://github.com/ethereum/web3.py) 6 for the participation and the winner calculation & submission scripts. Install it with `pip install "web3<7"`, because the scripts use names that web3.py 7 removed.
+* Python 3.10 or later and [web3.py](https://github.com/ethereum/web3.py) 7 or later for the scripts that enter the race and submit the winner.
+* An account that deploys the contract, and one or more player accounts. Each player needs 1 RON for the entry fee, plus RON for gas. On the Saigon testnet, get RON from the [Ronin faucet](https://faucet.roninchain.com).
 
-## Quick start
+## Build and run the game
 
-It's all in the repository: [race-ronin-chain](https://github.com/akegaviar/race-ronin-chain).
+The project has a Solidity contract that holds the entry fees and pays the winner, and two Python scripts that enter players in a race and submit the winner.
 
-Assuming you have all the prerequisites satisfied.
+### Create the project
 
-### Generate the contract ABI
+Create a Foundry project, remove the sample files, and install web3.py in a virtual environment:
 
-The one in the repository will work, but if you modify the contract, by far the easiest way to generate the ABI is to run:
+```shell Shell
+forge init race-ronin-chain
+cd race-ronin-chain
+rm script/Counter.s.sol src/Counter.sol test/Counter.t.sol
+python3 -m venv .venv
+source .venv/bin/activate
+pip install web3
+```
 
-<CodeGroup>
-  ```shell Shell
-  forge build --silent && jq '.abi' ./out/RaceRoninChain.sol/RaceRoninChain.json > ./abi/RaceRoninChain.abi
-  ```
-</CodeGroup>
+### Add the contract
+
+The contract creates races, takes the players' entry fees and predictions, and pays out the prize when the owner submits a winner. Save it as `src/RaceRoninChain.sol`:
+
+```solidity RaceRoninChain.sol
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.19;
+
+contract RaceRoninChain {
+    address public owner;
+    struct Player {
+        string[] predictions;
+        uint256 progress;
+    }
+
+    struct Race {
+        uint256 id;
+        uint256 startBlock;
+        uint256 endBlock;
+        address[] players;
+        uint256 totalEntryFees;
+        mapping(address => Player) playerInfo;
+        bool winnerSubmitted;
+        address winner;
+        string[] winnerPredictions;
+    }
+
+    uint256 public constant ENTRY_FEE = 1 ether; // Entry fee is 1 RON
+    uint256 public constant FEE_PERCENTAGE = 1; // 1% fee
+    address payable public treasuryAddress; // Address to receive the fee
+    uint256 public nextRaceId = 1;
+    mapping(uint256 => Race) private races;
+    mapping(uint256 => bool) private startBlockUsed;
+
+    event RaceCreated(uint256 indexed raceId, uint256 startBlock, uint256 endBlock);
+    event PlayerEntered(uint256 indexed raceId, address indexed player, uint256 numberOfPredictions);
+    event WinnerDeclared(uint256 indexed raceId, address winner, uint256 prize);
+    event FeeDeducted(uint256 indexed raceId, uint256 fee);
+
+    constructor(address payable _treasuryAddress) {
+        treasuryAddress = _treasuryAddress;
+        owner = msg.sender; // Set the contract deployer as the owner
+    }
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "Caller is not the owner");
+        _;
+    }
+
+    function createRace(uint256 _startBlock) external {
+        require(_startBlock > block.number, "Start block must be in the future.");
+        require(!startBlockUsed[_startBlock], "Start block already used."); // Check if the start block is already used
+
+        Race storage race = races[nextRaceId];
+        race.id = nextRaceId;
+        race.startBlock = _startBlock;
+        race.endBlock = _startBlock + 50; // Race length in blocks
+        startBlockUsed[_startBlock] = true; // Mark the start block as used
+
+        emit RaceCreated(nextRaceId, _startBlock, race.endBlock);
+        nextRaceId++;
+    }
+
+    function enterRace(uint256 _raceId, string[] calldata _predictions) external payable {
+        require(msg.value == ENTRY_FEE, "Entry fee is not correct.");
+        Race storage race = races[_raceId];
+        require(block.number < race.startBlock, "Race already started or registration closed.");
+        require(_predictions.length <= 50, "Cannot submit more than 50 predictions."); // Limit predictions to 50
+
+        // Check each prediction is exactly 3 characters long
+        for (uint256 i = 0; i < _predictions.length; i++) {
+            require(bytes(_predictions[i]).length == 3, "Each prediction must be exactly 3 characters.");
+        }
+
+        race.totalEntryFees += msg.value; // Update total entry fees for the race
+
+        Player storage player = race.playerInfo[msg.sender];
+        for (uint256 i = 0; i < _predictions.length; i++) {
+            player.predictions.push(_predictions[i]);
+        }
+        race.players.push(msg.sender);
+
+        emit PlayerEntered(_raceId, msg.sender, _predictions.length);
+    }
+
+    function submitWinner(uint256 raceId, address winner, string[] calldata winnerPredictions) external onlyOwner {
+        Race storage race = races[raceId];
+        require(block.number > race.endBlock, "Race not finished yet.");
+        require(!race.winnerSubmitted, "Winner already submitted.");
+
+        Player storage player = race.playerInfo[winner];
+        require(player.predictions.length == winnerPredictions.length, "Prediction count mismatch.");
+
+        for (uint256 i = 0; i < winnerPredictions.length; i++) {
+            require(keccak256(abi.encodePacked(player.predictions[i])) == keccak256(abi.encodePacked(winnerPredictions[i])), "Prediction mismatch.");
+        }
+
+        race.winnerSubmitted = true;
+        race.winner = winner;
+
+        delete race.winnerPredictions;
+        for (uint256 i = 0; i < winnerPredictions.length; i++) {
+            race.winnerPredictions.push(winnerPredictions[i]);
+        }
+
+        // Calculate prize and fee
+        uint256 fee = race.totalEntryFees * FEE_PERCENTAGE / 100;
+        uint256 prize = race.totalEntryFees - fee;
+
+        // Transfer prize to winner
+        payable(winner).transfer(prize);
+
+        // Transfer fee to treasury address
+        treasuryAddress.transfer(fee);
+
+        emit WinnerDeclared(raceId, winner, prize);
+    }
+
+    function transferOwnership(address newOwner) public onlyOwner {
+        require(newOwner != address(0), "New owner is the zero address");
+        owner = newOwner;
+    }
+
+    function getPlayerPredictions(uint256 raceId, address playerAddress) external view returns (string[] memory) {
+        require(raceId < nextRaceId, "Race does not exist.");
+        Race storage race = races[raceId];
+        Player storage player = race.playerInfo[playerAddress];
+        return player.predictions;
+    }
+
+    function getRaceDetails(uint256 _raceId) external view returns (
+        uint256 id,
+        uint256 startBlock,
+        uint256 endBlock,
+        bool raceStarted,
+        uint256 totalEntryFees,
+        uint256 playerCount,
+        address[] memory playerAddresses,
+        bool winnerSubmitted,
+        address winner,
+        string[] memory winnerPredictions
+    ) {
+        Race storage race = races[_raceId];
+        bool _raceStarted = block.number >= race.startBlock && block.number <= race.endBlock;
+        return (
+            race.id,
+            race.startBlock,
+            race.endBlock,
+            _raceStarted,
+            race.totalEntryFees,
+            race.players.length,
+            race.players,
+            race.winnerSubmitted,
+            race.winner,
+            race.winnerPredictions
+        );
+    }
+}
+```
+
+### Test the contract
+
+The tests check that the winner gets the prize, that the treasury gets its 1%, and that nobody can enter a race that has already started. Save them as `test/RaceRoninChain.t.sol`:
+
+```solidity RaceRoninChain.t.sol
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.19;
+
+import {Test} from "forge-std/Test.sol";
+import {RaceRoninChain} from "../src/RaceRoninChain.sol";
+
+contract RaceRoninChainTest is Test {
+    RaceRoninChain race;
+    address payable treasury = payable(makeAddr("treasury"));
+    address player1 = makeAddr("player1");
+    address player2 = makeAddr("player2");
+    string[] predictions;
+
+    function setUp() public {
+        race = new RaceRoninChain(treasury);
+        for (uint256 i = 0; i < 50; i++) {
+            predictions.push("a1f");
+        }
+        vm.deal(player1, 1 ether);
+        vm.deal(player2, 1 ether);
+    }
+
+    function test_WinnerGetsPrize() public {
+        uint256 startBlock = block.number + 1;
+        race.createRace(startBlock);
+
+        vm.prank(player1);
+        race.enterRace{value: 1 ether}(1, predictions);
+        vm.prank(player2);
+        race.enterRace{value: 1 ether}(1, predictions);
+
+        vm.roll(startBlock + 51);
+        race.submitWinner(1, player2, predictions);
+
+        assertEq(player2.balance, 1.98 ether);
+        assertEq(treasury.balance, 0.02 ether);
+    }
+
+    function test_RevertWhen_RaceStarted() public {
+        race.createRace(block.number + 1);
+        vm.roll(block.number + 1);
+
+        vm.prank(player1);
+        vm.expectRevert("Race already started or registration closed.");
+        race.enterRace{value: 1 ether}(1, predictions);
+    }
+}
+```
+
+Run the tests:
+
+```shell Shell
+forge test
+```
 
 ### Deploy the contract
 
-Deploy the contract with `forge create`. Without `--broadcast`, the command only simulates the deployment.
+The account that deploys the contract becomes its owner, and only the owner can submit a race winner. Set the variables that the deployment and the scripts use:
 
-<CodeGroup>
-  ```shell Shell
-  forge create src/RaceRoninChain.sol:RaceRoninChain --rpc-url YOUR_CHAINSTACK_ENDPOINT --private-key PRIVATE_KEY --broadcast --constructor-args TREASURY_ADDRESS
-  ```
-</CodeGroup>
+```shell Shell
+export ENDPOINT=YOUR_CHAINSTACK_ENDPOINT
+export OWNER_PRIVATE_KEY=YOUR_OWNER_PRIVATE_KEY
+export PLAYER_PRIVATE_KEYS=PLAYER_1_PRIVATE_KEY,PLAYER_2_PRIVATE_KEY
+export TREASURY_ADDRESS=YOUR_TREASURY_ADDRESS
+```
 
 where
 
 * YOUR\_CHAINSTACK\_ENDPOINT — your Ronin node HTTPS endpoint deployed with Chainstack.
-* PRIVATE\_KEY — your deployer private key. Important to remember that for the RaceRoninChain contract the message sender is the owner. This means that you will be submitting the race winner from this deployer account (see later in the article).
-* TREASURY\_ADDRESS — the house keeps 1% on each prize distribution, so this where the $RON will go from every race in your house fees.
+* YOUR\_OWNER\_PRIVATE\_KEY — the private key of the account that deploys the contract and submits the winners.
+* PLAYER\_1\_PRIVATE\_KEY,PLAYER\_2\_PRIVATE\_KEY — the private keys of the players, separated by commas. Add as many players as you want.
+* YOUR\_TREASURY\_ADDRESS — the address that receives 1% of each prize.
 
-### Interact with the contract
+Deploy the contract. Without `--broadcast`, the command only simulates the deployment:
 
-There are two scripts in the repository in the `python_scripts` directory:
+```shell Shell
+forge create src/RaceRoninChain.sol:RaceRoninChain --rpc-url $ENDPOINT --private-key $OWNER_PRIVATE_KEY --broadcast --constructor-args $TREASURY_ADDRESS
+```
 
-* `enter_race.py` — generates 50 random 3-character predictions for each of the players, starts a race, and enrols the four players in the race
-* `compute_stats_and_submit_winner.py` — does the winner calculation and submits the winner
+Set the contract address that the command prints after `Deployed to`:
 
-In each of the scripts, check the commented lines and make sure you provide all the necessary variables like keys, addresses, and Chainstack endpoints for Ronin, of course.
+```shell Shell
+export CONTRACT_ADDRESS=YOUR_CONTRACT_ADDRESS
+```
 
-In `enter_race.py`, set `chain_id` to `2020` for Ronin Mainnet or `202601` for the Saigon testnet. The value in the repository, `2021`, is the old Saigon chain ID.
+### Enter a race
+
+The script creates a race that starts in 30 blocks, generates 50 random predictions for each player, and enters every player in the race. Save it as `enter_race.py` in the project directory:
+
+```python enter_race.py
+import json
+import os
+import random
+
+from web3 import Web3
+
+START_BLOCK_OFFSET = 30  # Leaves about a minute for all players to enter
+
+w3 = Web3(Web3.HTTPProvider(os.environ["ENDPOINT"]))
+players = [w3.eth.account.from_key(key) for key in os.environ["PLAYER_PRIVATE_KEYS"].split(",")]
+
+with open("out/RaceRoninChain.sol/RaceRoninChain.json") as file:
+    abi = json.load(file)["abi"]
+contract = w3.eth.contract(address=os.environ["CONTRACT_ADDRESS"], abi=abi)
+
+
+def send(function, account, value=0):
+    transaction = function.build_transaction({
+        "from": account.address,
+        "nonce": w3.eth.get_transaction_count(account.address),
+        "value": value,
+    })
+    signed = account.sign_transaction(transaction)
+    receipt = w3.eth.wait_for_transaction_receipt(w3.eth.send_raw_transaction(signed.raw_transaction))
+    if receipt["status"] != 1:
+        raise RuntimeError(f"Transaction failed: {Web3.to_hex(receipt['transactionHash'])}")
+    return receipt
+
+
+def generate_predictions():
+    # Block hashes are hexadecimal, so only 0-9 and a-f can match
+    return ["".join(random.choices("0123456789abcdef", k=3)) for _ in range(50)]
+
+
+start_block = w3.eth.block_number + START_BLOCK_OFFSET
+receipt = send(contract.functions.createRace(start_block), players[0])
+race_id = contract.events.RaceCreated().process_receipt(receipt)[0]["args"]["raceId"]
+print(f"Race {race_id} runs from block {start_block}")
+
+entry_fee = contract.functions.ENTRY_FEE().call()
+for player in players:
+    receipt = send(contract.functions.enterRace(race_id, generate_predictions()), player, entry_fee)
+    print(f"{player.address} entered the race, gas used: {receipt['gasUsed']}")
+```
+
+Run the script:
+
+```shell Shell
+python enter_race.py
+```
+
+### Submit the winner
+
+The script waits for the latest race to end, scores each player against the block hashes, and submits the winner from the owner account. Save it as `submit_winner.py` in the project directory:
+
+```python submit_winner.py
+import json
+import os
+import time
+
+from web3 import Web3
+
+w3 = Web3(Web3.HTTPProvider(os.environ["ENDPOINT"]))
+owner = w3.eth.account.from_key(os.environ["OWNER_PRIVATE_KEY"])
+
+with open("out/RaceRoninChain.sol/RaceRoninChain.json") as file:
+    abi = json.load(file)["abi"]
+contract = w3.eth.contract(address=os.environ["CONTRACT_ADDRESS"], abi=abi)
+
+race_id = contract.functions.nextRaceId().call() - 1
+if race_id == 0:
+    raise SystemExit("No races have been created yet")
+
+details = contract.functions.getRaceDetails(race_id).call()
+start_block, end_block, players, winner_submitted = details[1], details[2], details[6], details[7]
+if winner_submitted:
+    raise SystemExit(f"Race {race_id} already has a winner")
+if not players:
+    raise SystemExit(f"Race {race_id} has no players")
+
+while (block := w3.eth.block_number) <= end_block:
+    print(f"Race {race_id} ends in {end_block - block + 1} blocks")
+    time.sleep(10)
+
+# The race covers 50 blocks, starting with the start block
+hashes = [Web3.to_hex(w3.eth.get_block(number)["hash"])[2:] for number in range(start_block, end_block)]
+
+predictions = {}
+scores = {}
+for player in players:
+    predictions[player] = contract.functions.getPlayerPredictions(race_id, player).call()
+    # A prediction scores one point if it appears in any of the block hashes
+    scores[player] = sum(any(prediction in block_hash for block_hash in hashes) for prediction in predictions[player])
+    print(f"{player} scored {scores[player]}")
+
+# On a tie, max() returns the player who entered first
+winner = max(scores, key=scores.get)
+transaction = contract.functions.submitWinner(race_id, winner, predictions[winner]).build_transaction({
+    "from": owner.address,
+    "nonce": w3.eth.get_transaction_count(owner.address),
+})
+signed = owner.sign_transaction(transaction)
+receipt = w3.eth.wait_for_transaction_receipt(w3.eth.send_raw_transaction(signed.raw_transaction))
+if receipt["status"] != 1:
+    raise SystemExit("Submitting the winner failed")
+print(f"Winner: {winner}, transaction: {Web3.to_hex(receipt['transactionHash'])}")
+```
+
+Run the script in the same terminal, so that it uses the same variables:
+
+```shell Shell
+python submit_winner.py
+```
+
+The output lists each player's score and the winner:
+
+```text Output
+Race 1 ends in 74 blocks
+...
+0x70997970C51812dc3A010C7d01b50e0d17dc79C8 scored 27
+0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC scored 29
+Winner: 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC, transaction: 0x61c2929c72478825d6b637e388ad61bb7d783662d272ea21422173e03d8715f1
+```
 
 ## Game mechanics & other important considerations
 
@@ -94,9 +448,9 @@ There's quite a bit of nuance to this seemingly simple game, so let's do a run-d
 
 The game runs over a course of 50 blocks on the Ronin chain. Players try predicting parts of block hashes that will appear during this span. Each Ronin block comes with a unique hash—a 64-character hexadecimal string. The crux of the game is in forecasting these hash segments correctly.
 
-To participate, players commit to the game by executing a transaction to the contract's `enterRace` function at a specified block number. This commitment not only signifies the start of a new race but also allows for a transparent view of the number of participants, the stakes involved in terms of total $RON, and the kickoff block.
+To participate, players call the contract's `enterRace` function before the start block of the race. Anyone can call `getRaceDetails` to see the number of participants, the total RON at stake, and the start block.
 
-When entering, players also submit their wager—the entry fee in $RON with up to 50 three-character predictions of the block hashes that will appear over the race duration.
+When entering, players also submit their wager—the entry fee in RON with up to 50 three-character predictions of the block hashes that will appear over the race duration.
 
 As the race progresses, players' positions are determined by how accurately their predictions match the actual block hashes within the race's 50-block duration. A correct prediction, matching a segment of a block's hash, propels a player forward in the race. Conversely, incorrect guesses leave a player lagging.
 
@@ -112,8 +466,8 @@ Doing an on-chain computation is prohibitively expensive and is straight impossi
 
 Here's the current implementation:
 
-* the `compute_stats_and_submit_winner.py` script runs and checks whether the latest race is completed
-* if completed, the script retrieves the block hashes for all 50 blocks from the start block to the end block of the race
+* the `submit_winner.py` script waits until the latest race is completed
+* the script retrieves the block hashes for the 50 blocks of the race, starting with the start block
 * then the script calculates the winner based on the entered predictions and the actual block hashes
 * the script submits the winner from the contract owner (the deployer)
 * the contract does an on-chain verification of the submitted results and accepts or reverts the transaction. The verification is a check whether the submitted winning address & the full string of the submitted predictions are a part of the player and of this race id.
