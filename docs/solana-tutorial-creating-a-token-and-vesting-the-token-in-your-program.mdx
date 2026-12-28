@@ -1,352 +1,702 @@
 ---
 title: "Solana: Create a token and vesting program"
-description: Mint a custom SPL token on Solana devnet, deploy the Bonfida vesting program, and create a token vesting schedule with timed release using Chainstack.
+description: "Create an SPL token on Solana Devnet, write and test a small Anchor vesting program, and lock tokens that release over time after a cliff."
 ---
 
 **TLDR:**
-* This tutorial walks you through creating a token on Solana’s devnet, deploying an audited vesting program (Bonfida), and vesting your token.
-* You’ll mint a custom SPL token, derive token accounts, deploy the vesting program with Rust, create a vesting schedule (amounts plus release times), and finally unlock tokens once they vest.
-* Tools used include the Solana CLI, SPL token CLI, and cargo commands for building and deploying the vesting program.
-* The exact procedure also applies to mainnet – just switch endpoints and make sure you have enough SOL for fees.
+* You create an SPL token, lock it in a vesting program that you write with Anchor, and release it to a beneficiary over time.
+* The schedule is linear with a cliff: nothing is released before the cliff, then the released share grows every second until the end.
+* The program holds the locked tokens in a token account that only the program can move. The creator cannot take them back, and anyone can trigger a release to the beneficiary.
+* All the code is on this page: the program, its tests, and a Node.js client. The tests set the clock forward, so you don't wait for the schedule.
 
-## Main article
-
-This tutorial guides you through creating a token, deploying a vesting program, and vesting the created token in the program instance on the Solana network.
-
-In short, you will do the following:
-
-* Create a token using the default [token program](https://spl.solana.com/token).
-* Deploy an audited [vesting program](https://github.com/Bonfida/token-vesting).
-* Vest the created token using the deployed vesting program.
-
-In the process, you will gain first-hand knowledge of accounts, the default and non-default programs on Solana and how to interact with them.
+<Warning>
+The program in this tutorial is a learning example and has not been audited. Get an audit before you lock tokens that have value.
+</Warning>
 
 ## Prerequisites
 
-* [Chainstack account](https://console.chainstack.com/) to deploy a [reliable Solana RPC endpoint](https://chainstack.com/build-better-with-solana/).
-* [Rust](https://www.rust-lang.org/tools/install) to work with the vesting program.
-* [Solana tool suite](https://docs.solana.com/cli/install-solana-cli-tools) to create accounts and interact with the network.
-* [SPL token CLI](https://spl.solana.com/token#command-line-utility) to interact with the default [token program](https://spl.solana.com/token).
-
-## Overview
-
-To get from zero to your own instance of vested tokens on the devnet, do the following:
-
-1. With Chainstack, create a public chain project.
-2. With Chainstack, join Solana devnet.
-3. With Chainstack, access your Solana node credentials.
-4. Set up the [Solana tool suite](https://docs.solana.com/cli/install-solana-cli-tools) to work through your Chainstack-managed devnet node.
-5. With the Solana tool suite, generate two accounts—the account that will deploy the program and vest the tokens and the account that will receive the tokens.
-6. Fund the generated accounts with devnet SOL through a [faucet ](https://solfaucet.com/).
-7. Create a token.
-8. Derive token accounts for the two created accounts.
-9. Mint the token.
-10. Deploy a vesting [program](https://github.com/Bonfida/token-vesting).
-11. Create a vesting instance.
-12. Check the vesting instance state.
-13. Release the vested tokens.
-
-## Step-by-step
-
-### Create a public chain project
-
-See [Create a project](/docs/manage-your-project#create-a-project).
-
-### Join the devnet
-
-See Join a [public network](/docs/manage-your-networks).
-
-### Get your Solana node access and credentials
-
-See [View node access and credentials](/docs/manage-your-node#view-node-access-and-credentials).
-
-### Set up the Solana tools suite with the Chainstack node
-
-In your project directory, run:
-
-<CodeGroup>
-  ```bash Shell
-  solana config set --url YOUR_CHAINSTACK_ENDPOINT
-  ```
-</CodeGroup>
-
-where YOUR\_CHAINSTACK\_ENDPOINT is your Solana node endpoint. See [View node access and credentials](/docs/manage-your-node#view-node-access-and-credentials).
-
-You are now on the devnet, interacting with the network through your Chainstack node.
-
-### Generate two accounts
-
-In your project directory, run:
-
-<CodeGroup>
-  ```bash Shell
-  solana-keygen new --outfile ~/wallet/keypair.json
-  ```
-</CodeGroup>
-
-where `~/wallet/keypair.json` is any directory and name to store your wallet as a password-protected JSON file.
-
-Make sure you generate two accounts: one account will create and hold the tokens, the other account will be the destination for the vested tokens.
-
-### Fund the accounts
-
-Both accounts need to pay fees to run transactions on the network.
-
-Fund each of the created accounts with the [faucet](https://solfaucet.com/).
-
-### Create a token
-
-At this point, you have two funded accounts, but none of the accounts is set as the default signer for operations.
-
-Set one of the accounts as the default signer:
-
-<CodeGroup>
-  ```bash Shell
-  solana config set --keypair ~/wallet/keypair1.json
-  ```
-</CodeGroup>
-
-where `~/wallet/keypair1.json` is the path to one of your wallets that you created earlier.
-
-Check that the default account is set:
-
-<CodeGroup>
-  ```bash Shell
-  solana address
-  ```
-</CodeGroup>
-
-Create a token:
-
-<CodeGroup>
-  ```bash Shell
-  spl-token create-token
-  ```
-</CodeGroup>
-
-The `create-token` command will call the default [token program](https://explorer.solana.com/address/TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA?cluster=devnet) on the devnet through your Chainstack node and return the address of your new token.
-
-The token has the default 9 decimals.
-
-### Derive token accounts for the token
-
-Before you operate with the created token, and even before you can mint it, you must derive a token account for each of the accounts for the created token.
-
-In brief:
-
-* At this point, you have two accounts. You funded the accounts with the devnet SOL. Each of the accounts can only hold SOL.
-* To be able to hold the tokens, each of the accounts must derive the token account from the main account address and the token address.
-
-See also Solana documentation: [Associated Token Account Program](https://spl.solana.com/associated-token-account).
-
-Derive the token account for each of your accounts:
-
-<CodeGroup>
-  ```bash Shell
-  spl-token create-account TOKEN_ADDRESS
-  ```
-</CodeGroup>
-
-where TOKEN\_ADDRESS is the address of the token you created.
-
-Remember to switch between your accounts with the `solana config set --keypair WALLET_PATH` command.
-
-### Mint the token
-
-Make sure you are on the account that created the token by running `solana address`.
-
-Mint the token:
-
-<CodeGroup>
-  ```bash Shell
-  spl-token mint TOKEN_ADDRESS 1000
-  ```
-</CodeGroup>
-
-where TOKEN\_ADDRESS is the address of the token you created.
-
-This will mint 1,000 tokens to your account.
-
-Congratulations!
-
-At this point, you have the following:
-
-* A token created through the default token program on the Solana devnet
-* Two main accounts funded with SOL
-* Two token accounts mapped to the two main accounts and associated with your created token
-* One of the token accounts holds 1,000 9-decimal units of your created token and the other token account holds nil.
-
-What you are going to do next is:
-
-* Deploy a custom vesting program on the devnet.
-* Use the deployed program to create a vesting instance.
-* Via the vesting instance, you will transfer an amount of tokens from the token account that holds 1,000 tokens to the token account that holds no tokens.
-
-### Deploy the vesting program
-
-You are going to deploy the audited [Bonfida vesting program](https://github.com/Bonfida/token-vesting)—the go-to vesting program for many projects on Solana.
-
-Note that you are going to deploy the program for tutorial purposes as, similar to the token program, you would normally need just the address of the deployed program to create your own instance of the program. In other words, you do not need to deploy a program every time you need a separate instance of it with your program parameters.
-
-In your project directory, clone the [token vesting repository](https://github.com/Bonfida/token-vesting).
-
-Change to the `program/` directory and run:
-
-<CodeGroup>
-  ```bash Shell
-  cargo build-sbf
-  ```
-</CodeGroup>
-
-This will build the program bytecode that you can deploy to a Solana network. See also Solana documentation: [Program overview](https://docs.solana.com/developing/on-chain-programs/overview).
-
-Deploy the program:
-
-<CodeGroup>
-  ```bash Shell
-  solana deploy PROGRAM_BYTECODE
-  ```
-</CodeGroup>
-
-This will run the deployment and return the address of the vesting program on the Solana devnet.
-
-### Create a vesting instance
-
-You need to build the CLI tools to interact with the program and create a vesting instance.
-
-Change to the `cli/` directory and run:
-
-<CodeGroup>
-  ```bash Shell
-  cargo build
-  ```
-</CodeGroup>
-
-Create a vesting instance:
-
-<CodeGroup>
-  ```bash Shell
-  echo "RUST_BACKTRACE=1 ./target/debug/vesting-contract-cli     \
-  --url YOUR_CHAINSTACK_ENDPOINT                                                 \
-  --program_id PROGRAM_ADDRESS                                   \
-  create                                                         \
-  --mint_address TOKEN_ADDRESS                                   \
-  --source_owner SOURCE_WALLET_PATH                              \
-  --source_token_address SOURCE_ACCOUNT_TOKEN_ADDRESS            \
-  --destination_token_address DESTINATION_ACCOUNT_TOKEN_ADDRESS  \
-  --amounts AMOUNT,!                                             \
-  --release-times TIME,!                                         \
-  --payer SOURCE_WALLET_PATH"                                    \
-  --verbose | bash
-  ```
-</CodeGroup>
-
-where
-
-* YOUR\_CHAINSTACK\_ENDPOINT — your Solana node endpoint. See [View node access and credentials](/docs/manage-your-node#view-node-access-and-credentials).
-* PROGRAM\_ADDRESS — the address of the vesting program that you deployed on the devnet.
-* TOKEN\_ADDRESS — the address of the token that you created.
-* SOURCE\_WALLET\_PATH — path to the wallet file of the account that holds the tokens.
-* SOURCE\_ACCOUNT\_TOKEN\_ADDRESS — the derived token account that holds the tokens.
-* DESTINATION\_ACCOUNT\_TOKEN\_ADDRESS — the derived token account to which the tokens will be released.
-* AMOUNT — the amount of tokens to release in base form. For example, 1 unit of the default 9-decimal token is `1000000000`.
-* TIME — the timestamp in Unix format when the vested amount becomes releasable.
-
-Example:
-
-<CodeGroup>
-  ```bash Shell
-  echo "RUST_BACKTRACE=1 ./target/debug/vesting-contract-cli                \
-  --url YOUR_CHAINSTACK_ENDPOINT                                            \
-  --program_id MwAy4o479mqPc3ViAz68N7rcjxcT5cdbn8i4b3xZ6WD                  \
-  create                                                                    \
-  --mint_address C1Swjv4cQ2nEujJ4QeYDBsWSuSVPRXX4QkrtmF6UtdJK               \
-  --source_owner ~/wallet/keypair1.json                                     \
-  --source_token_address CYMrd3NHGF46gxftaZJRS1DaT1boALVFAmUhJYdS76vW       \
-  --destination_token_address AcFTnytDRgQhdKK5QSxjAByjcwz5jaUnkTQG6FK5F7bP  \
-  --amounts 1000000000,2000000000,!                                         \
-  --release-times 1643587200,1646006400,!                                   \
-  --payer ~/wallet/keypair1.json"                                           \
-  --verbose | bash
-  ```
-</CodeGroup>
-
-The example creates a vesting instance for token `C1Swjv4cQ2nEujJ4QeYDBsWSuSVPRXX4QkrtmF6UtdJK` to become releasable:
-
-* 1 unit on January 31, 2022, 00:00:00 UTC.
-* 2 units on February 28, 2022, 00:00:00 UTC.
-
-Creating a vesting instance will return the seed. The seed can be shared publicly and is used to check the vesting state.
-
-### Check the vesting instance
-
-You can check the state of the vesting instance to see the predefined release times and the amounts remaining to be released.
-
-Check the vesting state:
-
-<CodeGroup>
-  ```bash Shell
-  echo "RUST_BACKTRACE=1 ./target/debug/vesting-contract-cli  \
-  --url YOUR_CHAINSTACK_ENDPOINT                              \
-  --program_id PROGRAM_ADDRESS                                \
-  info                                                        \
-  --seed SEED " | bash
-  ```
-</CodeGroup>
-
-where
-
-* YOUR\_CHAINSTACK\_ENDPOINT — your Solana node endpoint. See [View node access and credentials](/docs/manage-your-node#view-node-access-and-credentials).
-* PROGRAM\_ADDRESS — the address of the vesting program that you deployed on the devnet.
-* SEED — the seed of the vesting instance that you received earlier.
-
-### Release the vested tokens
-
-Anyone on the network willing to pay the release transaction fee can call the release of the tokens.
-
-Call the release of tokens:
-
-<CodeGroup>
-  ```bash Shell
-  echo "RUST_BACKTRACE=1 ./target/debug/vesting-contract-cli  \
-  --url YOUR_CHAINSTACK_ENDPOINT                              \
-  --program_id PROGRAM_ADDRESS                                \
-  unlock                                                      \
-  --seed SEED                                                 \
-  --payer WALLET_PATH" | bash
-  ```
-</CodeGroup>
-
-where
-
-* ENDPOINT — your Solana node endpoint. See [View node access and credentials](/docs/manage-your-node#view-node-access-and-credentials).
-* PROGRAM\_ADDRESS — the address of the vesting program that you deployed on the devnet.
-* WALLET\_PATH — path to any wallet that you have unlocked locally. Anyone can call the release of tokens.
-
-If the tokens have an unreleased amount at a timestamp in the past, they will be released to the destination account.
-
-Check the token balance of a derived token account:
-
-<CodeGroup>
-  ```bash cURL
-  curl YOUR_CHAINSTACK_ENDPOINT -X POST -H "Content-Type: application/json" -d '{"jsonrpc":"2.0", "id":1, "method":"getTokenAccountBalance", "params": ["AcFTnytDRgQhdKK5QSxjAByjcwz5jaUnkTQG6FK5F7bP"]}'
-  ```
-</CodeGroup>
-
-where
-
-* YOUR\_CHAINSTACK\_ENDPOINT — your Solana node endpoint
-* `AcFTnytDRgQhdKK5QSxjAByjcwz5jaUnkTQG6FK5F7bP` — the derived token account that can hold the tokens
-
-## Conclusion
-
-This tutorial guided you through the basics of creating a token using the default token program, deploying your own program, and interacting with the program on the Solana network.
-
-You also learned what programs and derived token accounts are.
-
-This tutorial uses the devnet, however, the exact same instructions and sequence will work on the mainnet as well.
-
-### About the author
+You need a [Chainstack account](https://console.chainstack.com/) with a Solana Devnet node and these tools:
+
+| Tool | Version | Install |
+|------|---------|---------|
+| Rust | 1.89.0+ | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
+| Solana CLI | 4.3.0+ | `sh -c "\$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"` |
+| Anchor CLI | 1.2.2 | `cargo install avm --git https://github.com/otter-sec/anchor --tag v1.2.2 --locked && avm install 1.2.2 && avm use 1.2.2` |
+| Node.js | 22+ | [nodejs.org](https://nodejs.org/) |
+
+The Solana CLI installer also installs `spl-token`, which you use to create the token.
+
+If Anchor is new to you, read [Solana: Anchor development](/docs/solana-anchor-development) first.
+
+## How the vesting program works
+
+The program has two instructions:
+
+- `create_schedule` — moves the tokens from the creator to a vault and records the beneficiary, the amount, and the start, cliff, and end times.
+- `release` — sends the beneficiary everything that has vested and was not sent before. Anyone can call it, because the tokens can only go to the beneficiary.
+
+Each schedule uses two accounts, both at a [program derived address](/docs/solana-program-derived-addresses-and-cross-program-invocations):
+
+- Schedule — stores the terms and the amount released so far. Its address comes from the creator and an ID that the creator picks, so one creator can have many schedules.
+- Vault — the token account that holds the locked tokens. The schedule account is its authority, so only the program can sign for a transfer.
+
+Between the cliff and the end, the vested amount is `amount * (now - start) / (end - start)`. With 1,000 tokens over 300 seconds and a cliff at 60 seconds, 200 tokens vest at the cliff, 500 at 150 seconds, and all 1,000 at 300 seconds.
+
+The last release empties the vault, closes both accounts, and returns their rent to the creator.
+
+## Create the project
+
+Create an Anchor project with a single source file:
+
+```shell
+anchor init token-vesting --template single
+cd token-vesting
+```
+
+In `programs/token-vesting/Cargo.toml`, add `anchor-spl` to the dependencies and `litesvm-token` to the development dependencies:
+
+```toml
+[dependencies]
+anchor-lang = "1.2.2"
+anchor-spl = "1.2.2"
+
+[dev-dependencies]
+litesvm = "0.15.0"
+litesvm-token = "0.15.0"
+solana-message = "4"
+solana-transaction = "4"
+solana-signer = "3"
+solana-keypair = "3"
+```
+
+In the same file, change the `idl-build` line under `[features]` and keep the other lines:
+
+```toml
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+```
+
+## Write the program
+
+Replace `programs/token-vesting/src/lib.rs`:
+
+```rust
+use anchor_lang::prelude::*;
+use anchor_spl::{
+    associated_token::AssociatedToken,
+    token::{close_account, transfer_checked, CloseAccount, Mint, Token, TokenAccount, TransferChecked},
+};
+
+declare_id!("11111111111111111111111111111111");
+
+#[program]
+pub mod token_vesting {
+    use super::*;
+
+    /// Locks `amount` tokens for the beneficiary. The creator cannot take them back.
+    pub fn create_schedule(
+        ctx: Context<CreateSchedule>,
+        id: u64,
+        amount: u64,
+        start: i64,
+        cliff: i64,
+        end: i64,
+    ) -> Result<()> {
+        require!(amount > 0, VestingError::InvalidAmount);
+        require!(
+            0 < start && start <= cliff && cliff <= end && start < end,
+            VestingError::InvalidSchedule
+        );
+        require!(end > Clock::get()?.unix_timestamp, VestingError::InvalidSchedule);
+
+        ctx.accounts.schedule.set_inner(Schedule {
+            id,
+            creator: ctx.accounts.creator.key(),
+            beneficiary: ctx.accounts.beneficiary.key(),
+            mint: ctx.accounts.mint.key(),
+            amount,
+            released: 0,
+            start,
+            cliff,
+            end,
+            bump: ctx.bumps.schedule,
+        });
+
+        transfer_checked(
+            CpiContext::new(
+                ctx.accounts.token_program.key(),
+                TransferChecked {
+                    from: ctx.accounts.creator_token_account.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.vault.to_account_info(),
+                    authority: ctx.accounts.creator.to_account_info(),
+                },
+            ),
+            amount,
+            ctx.accounts.mint.decimals,
+        )
+    }
+
+    /// Sends the vested tokens to the beneficiary. Anyone can call it.
+    pub fn release(ctx: Context<Release>) -> Result<()> {
+        let schedule = &mut ctx.accounts.schedule;
+        let now = Clock::get()?.unix_timestamp;
+        let fully_vested = now >= schedule.end;
+
+        // The last release empties the vault, so that the vault can be closed
+        let amount = if fully_vested {
+            ctx.accounts.vault.amount
+        } else {
+            schedule.vested_amount(now) - schedule.released
+        };
+        require!(amount > 0, VestingError::NothingToRelease);
+        schedule.released = schedule.vested_amount(now);
+
+        let creator = schedule.creator;
+        let id = schedule.id.to_le_bytes();
+        let bump = [schedule.bump];
+        let signer_seeds: &[&[&[u8]]] = &[&[b"schedule", creator.as_ref(), &id, &bump]];
+
+        transfer_checked(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                TransferChecked {
+                    from: ctx.accounts.vault.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.beneficiary_token_account.to_account_info(),
+                    authority: ctx.accounts.schedule.to_account_info(),
+                },
+                signer_seeds,
+            ),
+            amount,
+            ctx.accounts.mint.decimals,
+        )?;
+
+        if fully_vested {
+            close_account(CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                CloseAccount {
+                    account: ctx.accounts.vault.to_account_info(),
+                    destination: ctx.accounts.creator.to_account_info(),
+                    authority: ctx.accounts.schedule.to_account_info(),
+                },
+                signer_seeds,
+            ))?;
+            ctx.accounts.schedule.close(ctx.accounts.creator.to_account_info())?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+#[instruction(id: u64)]
+pub struct CreateSchedule<'info> {
+    #[account(mut)]
+    pub creator: Signer<'info>,
+
+    /// CHECK: any address can be a beneficiary, the program only stores it
+    pub beneficiary: UncheckedAccount<'info>,
+
+    pub mint: Account<'info, Mint>,
+
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Schedule::INIT_SPACE,
+        seeds = [b"schedule", creator.key().as_ref(), &id.to_le_bytes()],
+        bump,
+    )]
+    pub schedule: Account<'info, Schedule>,
+
+    #[account(
+        init,
+        payer = creator,
+        seeds = [b"vault", schedule.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = schedule,
+    )]
+    pub vault: Account<'info, TokenAccount>,
+
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = creator,
+    )]
+    pub creator_token_account: Account<'info, TokenAccount>,
+
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct Release<'info> {
+    #[account(
+        mut,
+        seeds = [b"schedule", schedule.creator.as_ref(), &schedule.id.to_le_bytes()],
+        bump = schedule.bump,
+        has_one = creator,
+        has_one = beneficiary,
+        has_one = mint,
+    )]
+    pub schedule: Account<'info, Schedule>,
+
+    #[account(
+        mut,
+        seeds = [b"vault", schedule.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = schedule,
+    )]
+    pub vault: Account<'info, TokenAccount>,
+
+    /// CHECK: `has_one` matches it to the schedule, and it only receives the rent
+    #[account(mut)]
+    pub creator: UncheckedAccount<'info>,
+
+    /// CHECK: `has_one` matches it to the schedule
+    pub beneficiary: UncheckedAccount<'info>,
+
+    pub mint: Account<'info, Mint>,
+
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = beneficiary,
+    )]
+    pub beneficiary_token_account: Account<'info, TokenAccount>,
+
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+}
+
+#[account]
+#[derive(InitSpace)]
+pub struct Schedule {
+    pub id: u64,
+    pub creator: Pubkey,
+    pub beneficiary: Pubkey,
+    pub mint: Pubkey,
+    pub amount: u64,
+    pub released: u64,
+    pub start: i64,
+    pub cliff: i64,
+    pub end: i64,
+    pub bump: u8,
+}
+
+impl Schedule {
+    pub fn vested_amount(&self, now: i64) -> u64 {
+        if now < self.cliff {
+            0
+        } else if now >= self.end {
+            self.amount
+        } else {
+            let elapsed = (now - self.start) as u128;
+            let duration = (self.end - self.start) as u128;
+            (self.amount as u128 * elapsed / duration) as u64
+        }
+    }
+}
+
+#[error_code]
+pub enum VestingError {
+    #[msg("Amount must be greater than zero")]
+    InvalidAmount,
+    #[msg("Use start <= cliff <= end, with the end in the future")]
+    InvalidSchedule,
+    #[msg("No tokens to release yet")]
+    NothingToRelease,
+}
+```
+
+Write your program ID into `declare_id!`:
+
+```shell
+anchor keys sync
+```
+
+These parts keep the tokens safe:
+
+- `has_one = beneficiary` and the `associated_token` constraints on `beneficiary_token_account` — a caller cannot redirect a release to another wallet.
+- `has_one = creator` — the rent goes back only to the account that paid it.
+- `seeds` on `vault` — the program accepts only the vault that belongs to the schedule.
+- `u128` in `vested_amount` — the multiplication cannot overflow with large token amounts.
+- `now >= self.end` — the last release pays the full amount, so rounding leaves nothing behind.
+
+## Test the program
+
+The tests run the compiled program in [LiteSVM](/docs/solana-litesvm-testing), an in-process Solana virtual machine where you can set the clock.
+
+Delete the template's `programs/token-vesting/tests/test_initialize.rs` and create `programs/token-vesting/tests/test_vesting.rs`:
+
+```rust
+use {
+    anchor_lang::{
+        prelude::{Clock, Pubkey},
+        solana_program::instruction::Instruction,
+        InstructionData, ToAccountMetas,
+    },
+    anchor_spl::{associated_token::get_associated_token_address, token::spl_token::state::Account as TokenAccount},
+    litesvm::LiteSVM,
+    litesvm_token::{get_spl_account, CreateAssociatedTokenAccount, CreateMint, MintTo},
+    solana_keypair::Keypair,
+    solana_message::{Message, VersionedMessage},
+    solana_signer::Signer,
+    solana_transaction::versioned::VersionedTransaction,
+};
+
+const START: i64 = 1_800_000_000;
+const AMOUNT: u64 = 1_000;
+
+struct Setup {
+    svm: LiteSVM,
+    creator: Keypair,
+    beneficiary: Pubkey,
+    mint: Pubkey,
+    schedule: Pubkey,
+    vault: Pubkey,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let mut svm = LiteSVM::new();
+        let program = include_bytes!(concat!(env!("CARGO_TARGET_TMPDIR"), "/../deploy/token_vesting.so"));
+        svm.add_program(token_vesting::id(), program).unwrap();
+
+        let creator = Keypair::new();
+        let beneficiary = Pubkey::new_unique();
+        svm.airdrop(&creator.pubkey(), 1_000_000_000).unwrap();
+        let mint = CreateMint::new(&mut svm, &creator).decimals(0).send().unwrap();
+        let source = CreateAssociatedTokenAccount::new(&mut svm, &creator, &mint).send().unwrap();
+        CreateAssociatedTokenAccount::new(&mut svm, &creator, &mint).owner(&beneficiary).send().unwrap();
+        MintTo::new(&mut svm, &creator, &mint, &source, AMOUNT).send().unwrap();
+
+        let id = 1u64.to_le_bytes();
+        let schedule =
+            Pubkey::find_program_address(&[b"schedule", creator.pubkey().as_ref(), &id], &token_vesting::id()).0;
+        let vault = Pubkey::find_program_address(&[b"vault", schedule.as_ref()], &token_vesting::id()).0;
+
+        let mut setup = Self { svm, creator, beneficiary, mint, schedule, vault };
+        setup.set_time(START);
+        setup
+    }
+
+    fn set_time(&mut self, unix_timestamp: i64) {
+        let mut clock = self.svm.get_sysvar::<Clock>();
+        clock.unix_timestamp = unix_timestamp;
+        self.svm.set_sysvar(&clock);
+        self.svm.expire_blockhash();
+    }
+
+    fn send(&mut self, instruction: Instruction, signer: &Keypair) -> Result<(), String> {
+        let message =
+            Message::new_with_blockhash(&[instruction], Some(&signer.pubkey()), &self.svm.latest_blockhash());
+        let transaction = VersionedTransaction::try_new(VersionedMessage::Legacy(message), &[signer]).unwrap();
+        self.svm.send_transaction(transaction).map(|_| ()).map_err(|error| error.meta.logs.join("\n"))
+    }
+
+    // The cliff is a quarter of the way through a 1,000-second schedule
+    fn create(&mut self) -> Result<(), String> {
+        self.create_with(START, START + 250, START + 1_000)
+    }
+
+    fn create_with(&mut self, start: i64, cliff: i64, end: i64) -> Result<(), String> {
+        let creator = self.creator.insecure_clone();
+        let instruction = Instruction::new_with_bytes(
+            token_vesting::id(),
+            &token_vesting::instruction::CreateSchedule { id: 1, amount: AMOUNT, start, cliff, end }.data(),
+            token_vesting::accounts::CreateSchedule {
+                creator: creator.pubkey(),
+                beneficiary: self.beneficiary,
+                mint: self.mint,
+                schedule: self.schedule,
+                vault: self.vault,
+                creator_token_account: get_associated_token_address(&creator.pubkey(), &self.mint),
+                token_program: anchor_spl::token::ID,
+                associated_token_program: anchor_spl::associated_token::ID,
+                system_program: anchor_lang::solana_program::system_program::ID,
+            }
+            .to_account_metas(None),
+        );
+        self.send(instruction, &creator)
+    }
+
+    // Someone other than the creator and the beneficiary calls the release
+    fn release_to(&mut self, recipient: Pubkey) -> Result<(), String> {
+        let caller = Keypair::new();
+        self.svm.airdrop(&caller.pubkey(), 1_000_000_000).unwrap();
+        let instruction = Instruction::new_with_bytes(
+            token_vesting::id(),
+            &token_vesting::instruction::Release {}.data(),
+            token_vesting::accounts::Release {
+                schedule: self.schedule,
+                vault: self.vault,
+                creator: self.creator.pubkey(),
+                beneficiary: recipient,
+                mint: self.mint,
+                beneficiary_token_account: get_associated_token_address(&recipient, &self.mint),
+                token_program: anchor_spl::token::ID,
+                associated_token_program: anchor_spl::associated_token::ID,
+            }
+            .to_account_metas(None),
+        );
+        self.send(instruction, &caller)
+    }
+
+    fn release(&mut self) -> Result<(), String> {
+        self.release_to(self.beneficiary)
+    }
+
+    fn beneficiary_balance(&self) -> u64 {
+        let address = get_associated_token_address(&self.beneficiary, &self.mint);
+        get_spl_account::<TokenAccount>(&self.svm, &address).unwrap().amount
+    }
+}
+
+#[test]
+fn releases_tokens_over_time() {
+    let mut setup = Setup::new();
+    setup.create().unwrap();
+
+    setup.set_time(START + 249);
+    assert!(setup.release().unwrap_err().contains("NothingToRelease"));
+
+    setup.set_time(START + 250);
+    setup.release().unwrap();
+    assert_eq!(setup.beneficiary_balance(), 250);
+
+    setup.set_time(START + 600);
+    setup.release().unwrap();
+    assert_eq!(setup.beneficiary_balance(), 600);
+
+    // A second release at the same time has nothing to send
+    setup.set_time(START + 600);
+    assert!(setup.release().unwrap_err().contains("NothingToRelease"));
+
+    setup.set_time(START + 5_000);
+    setup.release().unwrap();
+    assert_eq!(setup.beneficiary_balance(), AMOUNT);
+    assert!(setup.svm.get_account(&setup.schedule).is_none_or(|account| account.lamports == 0));
+    assert!(setup.svm.get_account(&setup.vault).is_none_or(|account| account.lamports == 0));
+}
+
+#[test]
+fn only_the_beneficiary_gets_tokens() {
+    let mut setup = Setup::new();
+    setup.create().unwrap();
+    setup.set_time(START + 1_000);
+
+    let creator = setup.creator.pubkey();
+    assert!(setup.release_to(creator).unwrap_err().contains("ConstraintHasOne"));
+}
+
+#[test]
+fn rejects_invalid_schedules() {
+    let mut setup = Setup::new();
+    // Cliff before the start, cliff after the end, and an end in the past
+    for (start, cliff, end) in
+        [(START, START - 1, START + 1), (START, START + 2, START + 1), (START - 2, START - 1, START)]
+    {
+        assert!(setup.create_with(start, cliff, end).unwrap_err().contains("InvalidSchedule"));
+    }
+}
+```
+
+Build the program and run the tests:
+
+```shell
+anchor test
+```
+
+All three tests pass:
+
+```text
+test only_the_beneficiary_gets_tokens ... ok
+test rejects_invalid_schedules ... ok
+test releases_tokens_over_time ... ok
+```
+
+## Deploy to Devnet
+
+1. Get the HTTPS endpoint of your Solana Devnet node. See [View node access and credentials](/docs/manage-your-node#view-node-access-and-credentials).
+
+2. Create a wallet if you don't have one at `~/.config/solana/id.json`:
+
+    ```shell
+    solana-keygen new
+    ```
+
+3. Point the Solana CLI to your node and to the wallet:
+
+    ```shell
+    solana config set --url YOUR_CHAINSTACK_ENDPOINT --keypair ~/.config/solana/id.json
+    ```
+
+4. Get Devnet SOL for your address from the [Chainstack Solana faucet](https://faucet.chainstack.com/solana-devnet-faucet):
+
+    ```shell
+    solana address
+    ```
+
+    If the faucet refuses a new wallet, request an airdrop from the public Devnet endpoint:
+
+    ```shell
+    solana airdrop 1 --url devnet
+    ```
+
+    Most of the SOL goes to the rent deposit for the program, which depends on the size of the program file. To see the deposit, pass the file size in bytes to `solana rent`:
+
+    ```shell
+    solana rent $(wc -c < target/deploy/token_vesting.so)
+    ```
+
+5. Deploy the program:
+
+    ```shell
+    anchor program deploy --no-idl --provider.cluster YOUR_CHAINSTACK_ENDPOINT
+    ```
+
+    The `--no-idl` flag skips the upload of the program's interface file. The client in this tutorial reads the local copy.
+
+## Create the token
+
+1. Create a token. The command prints its address, and the token has 9 decimals by default:
+
+    ```shell
+    spl-token create-token
+    ```
+
+2. Create your token account and mint 1,000 tokens to it:
+
+    ```shell
+    spl-token create-account TOKEN_ADDRESS
+    spl-token mint TOKEN_ADDRESS 1000
+    ```
+
+3. Create a wallet for the beneficiary and print its address:
+
+    ```shell
+    solana-keygen new --outfile beneficiary.json
+    solana address --keypair beneficiary.json
+    ```
+
+4. Create the beneficiary's token account. Your wallet pays for it, so the beneficiary doesn't need SOL:
+
+    ```shell
+    spl-token create-account TOKEN_ADDRESS --owner BENEFICIARY_ADDRESS --fee-payer ~/.config/solana/id.json
+    ```
+
+A wallet address cannot hold tokens itself. Each wallet has a separate associated token account for each token, and the program sends the released tokens to that account.
+
+## Lock and release the tokens
+
+1. In the project directory, create a folder for the client and install the Anchor client library:
+
+    ```shell
+    mkdir client
+    cd client
+    npm init -y
+    npm install @anchor-lang/core@1.2.2
+    ```
+
+2. Create `client/vesting.mjs`. Its schedule has a 1-minute cliff and ends after 5 minutes, so you can watch the full cycle:
+
+    ```javascript
+    import { readFileSync } from "node:fs";
+    import anchor from "@anchor-lang/core";
+
+    const { AnchorProvider, BN, Program, web3 } = anchor;
+
+    const CLIFF_SECONDS = 60;
+    const DURATION_SECONDS = 300;
+
+    // Reads ANCHOR_PROVIDER_URL and ANCHOR_WALLET
+    const provider = AnchorProvider.env();
+    const idl = JSON.parse(readFileSync(new URL("../target/idl/token_vesting.json", import.meta.url), "utf8"));
+    const program = new Program(idl, provider);
+
+    const time = (seconds) => new Date(seconds.toNumber() * 1000).toISOString();
+
+    async function create(mint, beneficiary, tokens) {
+      const { decimals } = (await provider.connection.getTokenSupply(new web3.PublicKey(mint))).value;
+      const amount = new BN(tokens).mul(new BN(10).pow(new BN(decimals)));
+      const start = Math.floor(Date.now() / 1000);
+      // The ID lets one creator have many schedules
+      const id = new BN(Date.now());
+
+      const { pubkeys, signature } = await program.methods
+        .createSchedule(id, amount, new BN(start), new BN(start + CLIFF_SECONDS), new BN(start + DURATION_SECONDS))
+        .accounts({ mint: new web3.PublicKey(mint), beneficiary: new web3.PublicKey(beneficiary) })
+        .rpcAndKeys();
+      console.log("Schedule:", pubkeys.schedule.toBase58());
+      console.log("Transaction:", signature);
+    }
+
+    async function status(address) {
+      const schedule = await program.account.schedule.fetch(address);
+      console.log("Beneficiary:", schedule.beneficiary.toBase58());
+      console.log("Total:", schedule.amount.toString());
+      console.log("Released:", schedule.released.toString());
+      console.log("Cliff:", time(schedule.cliff));
+      console.log("End:", time(schedule.end));
+    }
+
+    async function release(address) {
+      const signature = await program.methods.release().accounts({ schedule: new web3.PublicKey(address) }).rpc();
+      console.log("Transaction:", signature);
+    }
+
+    const [command, ...args] = process.argv.slice(2);
+    await { create, status, release }[command](...args);
+    ```
+
+3. Set the endpoint and the wallet that the client uses:
+
+    ```shell
+    export ANCHOR_PROVIDER_URL=YOUR_CHAINSTACK_ENDPOINT
+    export ANCHOR_WALLET=~/.config/solana/id.json
+    ```
+
+4. Lock the 1,000 tokens:
+
+    ```shell
+    node vesting.mjs create TOKEN_ADDRESS BENEFICIARY_ADDRESS 1000
+    ```
+
+    The command prints the address of the schedule.
+
+5. Check the schedule. Amounts are in base units, so 1,000 tokens with 9 decimals show as `1000000000000`:
+
+    ```shell
+    node vesting.mjs status SCHEDULE_ADDRESS
+    ```
+
+6. Release the vested tokens and check the beneficiary's balance:
+
+    ```shell
+    node vesting.mjs release SCHEDULE_ADDRESS
+    spl-token balance TOKEN_ADDRESS --owner BENEFICIARY_ADDRESS
+    ```
+
+    Before the cliff, the release fails with `No tokens to release yet`. After the cliff, each release sends the tokens that vested since the last one.
+
+7. After the end time, release once more. The balance is now 1,000, and `status` reports that the account does not exist because the program closed it.
+
+## Before you use it on Mainnet
+
+- Upgrade authority — whoever holds it can replace the program and take the locked tokens. Move it to a multisig, or remove it for good with `solana program set-upgrade-authority PROGRAM_ID --final`.
+- Beneficiary address — the program has no way to cancel a schedule or change the beneficiary. A wrong address or a lost key means the tokens are lost.
+- Freeze authority — if the token has one, its holder can freeze the vault and block releases. A token from `spl-token create-token` has none unless you add `--enable-freeze`.
+- Token-2022 — the program accepts only tokens of the original SPL Token program. Transfer fees and other [token extensions](/docs/solana-token-extensions) change how a vault behaves and need their own handling.
+
+## Related pages
+
+- [Solana: The escrow pattern](/docs/solana-escrow-pattern)
+- [Solana: Program derived addresses and cross-program invocations](/docs/solana-program-derived-addresses-and-cross-program-invocations)
+- [Solana: Fast unit testing with LiteSVM](/docs/solana-litesvm-testing)
+
+## About the author
 
 <CardGroup>
   <Card title="Ake">
