@@ -55,7 +55,7 @@ dev-portal/
 
 You need to work with each of these files to create proper release notes (order is not important):
 
-1. In `changelog.mdx`, copy the previous entry within the `<Update...> </Update>` tags (and including these tags) and paste it on top of the previous entry.
+1. In `changelog.mdx`, add a new entry within the `<Update...> </Update>` tags on top of the previous entry. Write one or two facts as short sentences. For three or more, write a short lead and one bullet per change, never one dense paragraph. Don't copy the prose of older entries.
 
 Example:
 
@@ -68,11 +68,9 @@ Example:
 </Update>
 ```
 
-Edit the entry to make it your piece of the release notes.
+Make sure you change the dates properly in the update label and in the button link.
 
-Make sure you change the dates properly in the update label and in the button label.
-
-2. In the `changelog/` directory, copy or create a file in the proper format. Example `chainstack-updates-may-30-2025.mdx`. In the file, paste in the same entry (without the `<Update>` tags) that you did in the `changelog.mdx` file.
+2. In the `changelog/` directory, create a file in the proper format. Example `chainstack-updates-may-30-2025.mdx`. In the file, paste in the same entry (without the `<Update>` tags) that you did in the `changelog.mdx` file.
 3. In `docs.json`, in the Cloud product's `Release notes` tab, add the newly created file name (without `.mdx`) between `changelog` and the previous release notes entries. This will let the docs pick up the release notes file and properly display it.
 
 Example:

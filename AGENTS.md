@@ -74,7 +74,7 @@ The documentation has two products with separate release notes:
 Creating release notes requires three steps:
 
 #### Step 1: Update `changelog.mdx`
-Copy previous entry within `<Update>` tags and paste on top:
+Add a new entry within `<Update>` tags on top of the previous one, with the new date in the label and the button link. Write one or two facts as short sentences. For three or more, write a short lead and one bullet per change, never one dense paragraph. Don't copy the prose of older entries.
 ```mdx
 <Update label="Chainstack updates: December 31, 2025" description=" by Your Name" >
 
