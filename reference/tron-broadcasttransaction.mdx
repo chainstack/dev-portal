@@ -33,10 +33,19 @@ The transaction object should contain:
 
 ## Response
 
-* `result` — boolean indicating broadcast success
-* `code` — error code if broadcast failed
-* `message` — hexadecimal error message if broadcast failed
-* `txid` — transaction ID if broadcast succeeded
+* `result` — `true` if the node accepted the transaction, not present if the node returned an error
+* `code` — error code if the node returned an error
+* `message` — error message if the node returned an error, in hexadecimal unless `visible` is `true`
+* `txid` — transaction ID, also returned with an error `code`
+
+If the node can't process the request, the response has only an `Error` field with a message.
+
+## Confirm that the transaction is in a block
+
+`result: true` means that the node accepted the transaction. It doesn't mean that the transaction is in a block. To confirm the transaction, query its `txid`:
+
+* [`wallet/gettransactioninfobyid`](/reference/tron-gettransactioninfobyid) — returns `{}` until the transaction is in a block, then returns an object with `blockNumber`. If the execution failed, the object also has `result: "FAILED"`.
+* [`walletsolidity/gettransactioninfobyid`](/reference/tron-solidity-gettransactioninfobyid) — returns `{}` until that block is solidified, which means that the transaction is final.
 
 ## Use case
 
@@ -49,7 +58,7 @@ The `wallet/broadcasttransaction` method is used for:
 
 ## curl example
 
-Use a fully signed transaction object. The example below is syntactically valid and will return a JSON result from the node. If the signature does not match the `raw_data`, the node responds with `SIGERROR`. Replace the `signature` value with a real signature produced from the exact `raw_data` to get `result: true`.
+Use a fully signed transaction object. The transaction in this example is expired, so the node responds with `TRANSACTION_EXPIRATION_ERROR`. To get `result: true`, use a new transaction with a signature produced from its exact `raw_data`.
 
 ```shell Shell
 curl --request POST \
@@ -83,16 +92,16 @@ curl --request POST \
   }'
 ```
 
-Example response with an invalid signature (connectivity and payload are correct, signature is not):
+Example response:
 
 ```json
 {
-  "result": false,
-  "code": "SIGERROR",
-  "message": "..."
+  "code": "TRANSACTION_EXPIRATION_ERROR",
+  "message": "5472616e73616374696f6e2065787069726564",
+  "txid": "77ddfa7093cc5f745c0d3a54abb89ef070f983343c05e0f89e5a52f3e5401299"
 }
 ```
 
 <Tip>
-to get a successful `result: true`, create the transaction with [`wallet/createtransaction`](/reference/tron-createtransaction), sign the exact `raw_data` with your private key, then broadcast the signed transaction here. Keep your private key secure and never paste it in client-side code.
+To get a successful `result: true`, create the transaction with [`wallet/createtransaction`](/reference/tron-createtransaction), sign the exact `raw_data` with your private key, then broadcast the signed transaction here. Keep your private key secure and never paste it in client-side code.
 </Tip>

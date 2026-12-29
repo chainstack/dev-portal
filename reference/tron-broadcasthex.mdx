@@ -22,9 +22,20 @@ You can sign up with your GitHub, X, Google, or Microsoft account.
 
 ## Response
 
-* `result` — boolean indicating whether the broadcast was successful
-* `txid` — the transaction hash if the broadcast was successful
-* `message` — descriptive message about the broadcast status
+* `result` — boolean indicating whether the node accepted the transaction
+* `code` — `SUCCESS` or the error code
+* `txid` — the transaction hash, also returned with an error `code`
+* `message` — error message in plain text, empty if the node accepted the transaction
+* `transaction` — the decoded transaction as a JSON string
+
+If the node can't process the request, the response has only an `Error` field with a message.
+
+## Confirm that the transaction is in a block
+
+`result: true` means that the node accepted the transaction. It doesn't mean that the transaction is in a block. To confirm the transaction, query its `txid`:
+
+* [`wallet/gettransactioninfobyid`](/reference/tron-gettransactioninfobyid) — returns `{}` until the transaction is in a block, then returns an object with `blockNumber`. If the execution failed, the object also has `result: "FAILED"`.
+* [`walletsolidity/gettransactioninfobyid`](/reference/tron-solidity-gettransactioninfobyid) — returns `{}` until that block is solidified, which means that the transaction is final.
 
 ## Use case
 
@@ -38,7 +49,7 @@ The `wallet/broadcasthex` method is used for:
 
 ## curl example
 
-The example below uses a syntactically valid transaction hex, so the node parses it and returns a JSON result. Because the signature is a placeholder, you should expect a logical error (for example, `SIGERROR`) rather than a parsing exception. Replace the `transaction` value with the full hex of a transaction you have actually signed to get `result: true`.
+This example uses a syntactically valid transaction hex, so the node parses it and returns a JSON result. The transaction is expired, so the node responds with `TRANSACTION_EXPIRATION_ERROR`. To get `result: true`, replace the `transaction` value with the full hex of a new signed transaction.
 
 ```shell Shell
 curl --request POST \
@@ -50,7 +61,7 @@ curl --request POST \
 ```
 
 <Tip>
-to build the `transaction` hex from a signed transaction object:
+To build the `transaction` hex from a signed transaction object:
 
 - take the raw transaction bytes (`raw_data_hex`)
 - prefix with `0a` then a protobuf varint of the raw bytes length
