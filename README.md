@@ -55,7 +55,7 @@ dev-portal/
 
 You need to work with each of these files to create proper release notes (order is not important):
 
-1. In `changelog.mdx`, copy the previous entry within the `<Update...> </Update>` tags (and including these tags) and paste it on top of the previous entry.
+1. In `changelog.mdx`, add a new entry within the `<Update...> </Update>` tags on top of the previous entry. Write one or two facts as short sentences. For three or more, write a short lead and one bullet per change.
 
 Example:
 

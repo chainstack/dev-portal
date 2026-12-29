@@ -184,7 +184,7 @@ dev-portal/
 
 #### Process
 
-1. **Update `changelog.mdx`**: Copy the previous entry within `<Update...> </Update>` tags and paste it on top of the previous entry. Edit dates and content appropriately.
+1. **Update `changelog.mdx`**: Add a new entry within `<Update...> </Update>` tags on top of the previous entry, with the new date in the label and the button link. Write one or two facts as short sentences. For three or more, write a short lead and one bullet per change, never one dense paragraph. Don't copy the prose of older entries.
 
 Example:
 ```
