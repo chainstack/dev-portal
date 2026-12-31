@@ -1,9 +1,22 @@
 ---
 title: "Polkadot tooling"
-description: "Complete Polkadot tooling guide for Chainstack nodes. Use @polkadot/api, py-substrate-interface, subxt, GSRPC, and the Polkadot REST API for Polkadot development."
+description: "Polkadot tooling guide for Chainstack relay chain and Asset Hub nodes. Use @polkadot/api, py-substrate-interface, subxt, GSRPC, and the Polkadot REST API for Polkadot development."
 ---
 
-Get started with a [reliable Polkadot RPC endpoint](https://chainstack.com/build-better-with-polkadot/) to use the tools below.
+Get started with a [reliable Polkadot RPC endpoint](https://chainstack.com/build-better-with-polkadot/) and use it with the tools on this page. Every tool works with both Polkadot networks on Chainstack: the relay chain and Polkadot Asset Hub.
+
+## Choose the relay chain or Asset Hub
+
+For balances, staking, and governance, use an Asset Hub node. On November 4, 2025, Polkadot [moved these functions from the relay chain to Asset Hub](https://developers.polkadot.com/wiki/learn/how-to/asset-hub-migration/). On the relay chain, the same queries still succeed, but they return zero or empty values for most accounts and for staking and governance.
+
+| Data | Network on Chainstack |
+| --- | --- |
+| DOT balances and transfers, staking, nomination pools, and governance since the migration | Asset Hub Mainnet |
+| Assets issued on Polkadot, such as USDT and USDC | Asset Hub Mainnet |
+| Active validator set, relay chain blocks, and parachain data | Mainnet |
+| Balances, staking, and governance before the migration | Mainnet, at a block from before November 4, 2025 |
+
+Each network has its own node and endpoint. To use both, deploy two [Global Nodes](/docs/global-elastic-node): select the **Polkadot** protocol, then **Mainnet** for the relay chain or **Asset Hub Mainnet** for Asset Hub. Both networks use DOT with 10 decimals and SS58 address format 0, so an account has the same address on each.
 
 ## @polkadot/api (JavaScript/TypeScript)
 
@@ -52,7 +65,7 @@ Pythonic wrapper for Substrate JSON-RPC with SCALE codec helpers.
 pip install substrate-interface
 ```
 
-2. Connect and query:
+2. Connect to an Asset Hub node, which holds DOT balances, and query:
 
 ```python
 from substrateinterface import SubstrateInterface
@@ -75,14 +88,14 @@ print(f"Current block: {latest_block['header']['number']}")
 account_info = substrate.query(
     module='System',
     storage_function='Account',
-    params=['YOUR_POLKADOT_ADDRESS'] # Example with balance https://polkadot.statescan.io/#/accounts/15rqj6yN29bxzbjFWxYGNB1TaRdqrESkg7SZNDDHTcSsjNXq
+    params=['YOUR_POLKADOT_ADDRESS']  # For example, 15rqj6yN29bxzbjFWxYGNB1TaRdqrESkg7SZNDDHTcSsjNXq
 )
 
 balance = account_info.value['data']['free']
 print(f"Account balance: {balance / 10**10} DOT")  # Convert from planck
 ```
 
-where `YOUR_CHAINSTACK_WSS_ENDPOINT` is your Chainstack WebSocket endpoint.
+where `YOUR_CHAINSTACK_WSS_ENDPOINT` is the WebSocket endpoint of your Asset Hub node. The `free` balance doesn't include reserved DOT, such as staked DOT, which is in `reserved`.
 
 ## subxt (Rust)
 
@@ -244,6 +257,21 @@ Example response:
   },
   "hash": "0xcb7178c204b979c2ddb14249cd410e0876b28ef2f893b3a5592166e4f157fd17"
 }
+```
+
+### Query Asset Hub over REST
+
+An Asset Hub node has its own **Sidecar API endpoint** and uses the same `/v1` routes. These routes read data that is on Asset Hub:
+
+- `/v1/accounts/{address}/balance-info` — DOT balance of an account
+- `/v1/accounts/{address}/asset-balances` — balances of other assets, such as USDT
+- `/v1/pallets/assets/{assetId}/asset-info` — supply and metadata of an asset, for example `1984` for USDT or `1337` for USDC
+- `/v1/pallets/staking/progress` — active era and the elected validators
+
+To read an earlier state, add the `at` parameter with a block number. The number is an Asset Hub block, not a relay chain block:
+
+```shell
+curl "YOUR_CHAINSTACK_REST_API_ENDPOINT/v1/pallets/assets/1984/asset-info?at=24000000"
 ```
 
 For every route and its parameters, see the [Polkadot REST API reference](https://paritytech.github.io/polkadot-rest-api/).
