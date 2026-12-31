@@ -5,27 +5,38 @@ description: "Complete reference of Pharos JSON-RPC methods supported on Chainst
 
 Our pricing is simple: 1 RU per full request, 2 RUs per archive. For which EVM methods are full vs archive, see [Request units — EVM methods affected by block age](/docs/request-units#evm-methods-affected-by-block-age).
 
-Pharos is an EVM-compatible layer 1. The chain ID of Pharos Mainnet is `1672`, and gas is paid in PROS. Chainstack serves the `eth_*` namespace and four `debug_trace*` methods. The `trace_*` and `txpool_*` namespaces aren't served.
+Pharos is an EVM-compatible layer 1 blockchain with proof-of-stake consensus, designed for parallel execution. Pharos Mainnet has the chain ID `1672` and uses PROS as the native token for gas.
 
-## Logs and events
+With a Pharos node on Chainstack, you can read blocks, transactions, and contract state, send transactions, query event logs, and subscribe to new blocks and events. On a [paid plan](https://chainstack.com/pricing/), you can also trace transactions, blocks, and calls.
 
-On Growth and higher plans, `eth_getLogs` covers at most 10,000 blocks counting both ends, so set `toBlock` to at most `fromBlock` + 9,999. The Developer plan has a lower cap. See [EVM range limits](/docs/limits#evm-range-limits).
+## Events and logs
 
-The `eth_newFilter`, `eth_newBlockFilter`, and `eth_newPendingTransactionFilter` methods aren't available. To follow new blocks and events, use `eth_subscribe` with `newHeads` or `logs` over WebSocket, or poll `eth_getLogs`.
+To follow new blocks and contract events in real time, subscribe to `newHeads` or `logs` with `eth_subscribe` over WebSocket.
+
+To get past events, use `eth_getLogs`. On Growth and higher plans, one request covers up to 10,000 blocks, counting both the first and the last block, so set `toBlock` to at most `fromBlock` + 9,999. For the limits on each plan, see [EVM range limits](/docs/limits#evm-range-limits).
+
+Filter methods, such as `eth_newFilter`, aren't available on Pharos.
 
 ## Debug and tracing
 
-Always set a tracer, because a request without one returns an error:
+To see what happens inside a transaction, use `debug_traceTransaction`, `debug_traceBlockByNumber`, `debug_traceBlockByHash`, and `debug_traceCall`. Set one of the two supported tracers in each request:
+
+- `callTracer` — the tree of internal calls, with the gas, value, input, and output of each call. Works with all four methods.
+- `prestateTracer` — the state of the accounts that a transaction touches. With `diffMode`, it shows the state before and after the transaction. Works with `debug_traceTransaction`, `debug_traceBlockByNumber`, and `debug_traceBlockByHash`.
+
+For example, to trace all calls in the latest block:
 
 ```json
 {"jsonrpc": "2.0", "id": 1, "method": "debug_traceBlockByNumber", "params": ["latest", {"tracer": "callTracer"}]}
 ```
 
-`callTracer` works with `debug_traceTransaction`, `debug_traceBlockByNumber`, `debug_traceBlockByHash`, and `debug_traceCall`. `prestateTracer`, including its `diffMode` option, works with all of them except `debug_traceCall`. `4byteTracer` and `noopTracer` aren't supported. See [Debug and trace APIs](/docs/debug-and-trace-apis#pharos).
+For tracing on other networks, see [Debug and trace APIs](/docs/debug-and-trace-apis).
 
 ## Storage proofs
 
-`eth_getProof` returns proofs for every block, in a Pharos format that Ethereum proof libraries can't verify, because Pharos hashes its state tree with SHA-256 and uses a different node format. Each account proof node is a JSON object with `proofNode`, `nextBeginOffset`, and `nextEndOffset`, where Ethereum returns an RLP-encoded hex string. For the fields and how to verify a proof, see [eth_getProof in the Pharos documentation](https://docs.pharos.xyz/api-and-sdk/eth-getproof).
+Use `eth_getProof` to get a cryptographic proof of an account balance or a storage value, so that a light client or another chain can check the value without a full copy of the state.
+
+Pharos builds its state tree with SHA-256 and has its own proof format, so Ethereum proof libraries can't check these proofs. To verify a proof, follow [eth_getProof in the Pharos documentation](https://docs.pharos.xyz/api-and-sdk/eth-getproof).
 
 ## Method availability
 
