@@ -1,31 +1,40 @@
 ---
 title: "Polkadot: Real-time network health monitoring dashboard"
-description: "Learn how to build a real-time network health monitoring dashboard for Polkadot using Python and the Substrate interface through Chainstack RPC endpoints."
+description: "Build a real-time Polkadot dashboard in Python that reads blocks and validators from the relay chain, and staking, supply, and governance from Asset Hub."
 ---
 
 **TLDR:**
-* Demonstrates building a real-time network health monitoring dashboard for Polkadot mainnet.
-* Shows how to work with Substrate interface to query network statistics, validators, staking, and governance data.
+* Demonstrates building a real-time network health monitoring dashboard for Polkadot Mainnet.
+* Shows how to query blocks and validators on the relay chain, and staking, supply, and governance on Asset Hub.
 * Includes practical examples of data visualization and continuous monitoring with graceful error handling.
 
 ## Overview
 
 Polkadot is a multi-chain blockchain protocol that enables different blockchains to transfer messages and value in a trust-free fashion. Polkadot relies on validators to secure the network and produce blocks.
 
-This tutorial guides you through creating a sample real-time network health monitoring dashboard for Polkadot. You'll learn how to connect to the Polkadot network using the Substrate interface, fetch critical network metrics including block production, validator statistics, staking information, and governance data, and create an interactive dashboard with live updates.
+This tutorial guides you through creating a sample real-time network health monitoring dashboard for Polkadot. The dashboard needs two nodes, because Polkadot splits its data between two networks:
+
+* The relay chain has the blocks, finality, and the active validator set.
+* Asset Hub has staking, DOT supply, and governance, which [moved from the relay chain on November 4, 2025](https://developers.polkadot.com/wiki/learn/how-to/asset-hub-migration/).
+
+See [Choose the relay chain or Asset Hub](/docs/polkadot-tooling#choose-the-relay-chain-or-asset-hub).
 
 ## Prerequisites
 
-- [substrate-interface](https://github.com/polkascan/py-substrate-interface)
-- [Chainstack account](https://console.chainstack.com/) to deploy a [reliable Polkadot RPC endpoint](https://chainstack.com/build-better-with-polkadot/)
+- [Chainstack account](https://console.chainstack.com/) with two Polkadot nodes, one on **Mainnet** and one on **Asset Hub Mainnet**
+- Python packages for the script:
+
+```bash
+pip install substrate-interface rich click
+```
 
 ## Network health monitoring dashboard
 
 Now let's create the dashboard.
 
-The script connects to the Polkadot network over a Chainstack node WebSocket endpoint, then continuously queries various pallets to gather network statistics, validator information, staking metrics, and governance data.
+The script connects to the relay chain and to Asset Hub over the WebSocket endpoints of your Chainstack nodes, then queries both in a loop that pauses 10 seconds after each refresh.
 
-The dashboard displays live information about block production, finalization lag, validator counts, staking eras, and governance activity in an organized terminal interface.
+The dashboard displays the block height, finalization lag, validator counts, staking era, total stake, DOT supply, and referendums in a terminal.
 
 Here's the full script and the comments:
 
@@ -47,114 +56,88 @@ import click
 console = Console()
 
 class PolkadotHealthMonitor:  
-    def __init__(self, endpoint: str):
-        self.endpoint = endpoint
-        self.substrate = None
+    def __init__(self, relay_endpoint: str, asset_hub_endpoint: str):
+        self.relay_endpoint = relay_endpoint
+        self.asset_hub_endpoint = asset_hub_endpoint
+        self.relay = None
+        self.asset_hub = None
         self.running = False
         self.start_time = datetime.now()
-        self.blocks_processed = 0
+        self.refreshes = 0
         
     def connect(self) -> bool:
-        """Connect to Polkadot network"""
+        """Connect to the relay chain and Asset Hub"""
         try:
             with console.status("[bold green]Connecting..."):
-                self.substrate = SubstrateInterface(
-                    url=self.endpoint,
-                    ss58_format=0,
-                    type_registry_preset='polkadot'
-                )
-                chain_info = self.substrate.get_chain_finalised_head()
+                self.relay = SubstrateInterface(url=self.relay_endpoint)
+                self.asset_hub = SubstrateInterface(url=self.asset_hub_endpoint)
                 
-            console.print(f"✅ Connected to {self.substrate.chain}")
-            console.print(f"🔗 Latest finalized: {chain_info}")
+            for substrate, expected in ((self.relay, 'Polkadot'), (self.asset_hub, 'Polkadot Asset Hub')):
+                if substrate.chain != expected:
+                    raise ValueError(f"expected {expected}, but the endpoint serves {substrate.chain}")
+                console.print(f"✅ Connected to {substrate.chain}")
             return True
             
         except Exception as e:
             console.print(f"❌ Connection failed: {e}", style="bold red")
             return False
     
-    def safe_query(self, pallet: str, method: str, params: list = None) -> Optional[any]:
-        """Safely execute substrate queries with error handling"""
+    def safe_query(self, substrate: SubstrateInterface, pallet: str, method: str, params: list = None) -> Optional[any]:
+        """Query storage and return None if the query fails"""
         try:
-            result = self.substrate.query(pallet, method, params or [])
-            return result.value if result else None
-        except:
+            return substrate.query(pallet, method, params or []).value
+        except Exception:
             return None
     
     def get_all_data(self) -> Dict:
-        """Fetch all network data in one consolidated method"""
-        data = {'timestamp': datetime.now()}
+        """Fetch data from both networks"""
+        data = {}
         
         try:
-            # Network info
-            latest_hash = self.substrate.get_chain_head()
-            finalized_hash = self.substrate.get_chain_finalised_head()
-            latest_block = self.substrate.get_block(latest_hash)
-            finalized_block = self.substrate.get_block(finalized_hash)
-            
-            latest_num = latest_block['header']['number'] if latest_block and 'header' in latest_block else 0
-            finalized_num = finalized_block['header']['number'] if finalized_block and 'header' in finalized_block else 0
+            # Blocks and runtime, relay chain
+            latest_num = self.relay.get_block_header()['header']['number']
+            finalized_hash = self.relay.get_chain_finalised_head()
+            finalized_num = self.relay.get_block_header(finalized_hash)['header']['number']
+            self.relay.init_runtime()
             
             data.update({
-                'chain': str(self.substrate.chain),
+                'chain': self.relay.chain,
                 'latest_block': latest_num,
                 'finalized_block': finalized_num,
                 'finalization_lag': latest_num - finalized_num,
-                'block_hash': str(latest_hash)[:12] + '...' if latest_hash else 'N/A'
+                'runtime_version': self.relay.runtime_version
             })
             
-            # Runtime version
-            try:
-                runtime = self.substrate.get_runtime_version()
-                data.update({
-                    'runtime_version': runtime.get('specVersion', 'N/A') if runtime else 'N/A',
-                    'runtime_name': runtime.get('specName', 'N/A') if runtime else 'N/A'
-                })
-            except Exception as e:
-                # Fallback: try to get from metadata
-                try:
-                    metadata = self.substrate.get_metadata()
-                    runtime_version = getattr(metadata, 'runtime_version', None)
-                    if runtime_version:
-                        data.update({
-                            'runtime_version': str(runtime_version.get('spec_version', 'N/A')),
-                            'runtime_name': str(runtime_version.get('spec_name', 'Polkadot'))
-                        })
-                    else:
-                        # Fallback: show we have connection
-                        data.update({'runtime_version': 'Connected', 'runtime_name': 'Polkadot'})
-                except:
-                    data.update({'runtime_version': 'Connected', 'runtime_name': 'Polkadot'})
+            # Validators in the current session, relay chain
+            validators = self.safe_query(self.relay, 'Session', 'Validators')
+            if validators is not None:
+                data['active_validators'] = len(validators)
             
-            # Validators and staking
-            validators = self.safe_query('Session', 'Validators') or []
-            validator_count = len(validators)
-            current_era = self.safe_query('Staking', 'CurrentEra') or 0
-            total_issuance = self.safe_query('Balances', 'TotalIssuance') or 0
-            active_validators = self.safe_query('Staking', 'CounterForValidators') or validator_count
+            # Validator candidates, staking, and supply, Asset Hub
+            candidates = self.safe_query(self.asset_hub, 'Staking', 'CounterForValidators')
+            if candidates is not None:
+                data['validator_candidates'] = candidates
             
-            data.update({
-                'validators': validator_count,
-                'active_validators': active_validators,
-                'current_era': current_era,
-                'total_supply': f"{total_issuance / 10**10:,.0f} DOT" if total_issuance else "N/A"
-            })
+            active_era = self.safe_query(self.asset_hub, 'Staking', 'ActiveEra')
+            if active_era:
+                data['active_era'] = active_era['index']
+                total_stake = self.safe_query(self.asset_hub, 'Staking', 'ErasTotalStake', [active_era['index']])
+                if total_stake:
+                    data['total_stake'] = f"{total_stake / 10**10:,.0f} DOT"
             
-            # Governance
-            referendum_count = (self.safe_query('Referenda', 'ReferendumCount') or 
-                              self.safe_query('Democracy', 'ReferendumCount') or 0)
-            council_members = self.safe_query('Council', 'Members') or []
-            fellowship = self.safe_query('FellowshipCollective', 'Members') or []
-            proposals = self.safe_query('Democracy', 'PublicProps') or []
+            total_issuance = self.safe_query(self.asset_hub, 'Balances', 'TotalIssuance')
+            if total_issuance:
+                data['total_supply'] = f"{total_issuance / 10**10:,.0f} DOT"
             
-            data.update({
-                'referendums': referendum_count,
-                'council_size': len(council_members) or len(fellowship),
-                'proposals': len(proposals),
-                'governance': 'OpenGov v2' if referendum_count > 0 else 'Legacy'
-            })
+            # Governance, Asset Hub
+            referendum_count = self.safe_query(self.asset_hub, 'Referenda', 'ReferendumCount')
+            if referendum_count is not None:
+                data['referendums'] = referendum_count
             
-            self.blocks_processed += 1
+            deciding = self.asset_hub.query_map('Referenda', 'DecidingCount')
+            data['deciding'] = sum(count.value for _, count in deciding)
+            
+            self.refreshes += 1
             
         except Exception as e:
             console.print(f"❌ Data fetch error: {e}")
@@ -177,26 +160,23 @@ class PolkadotHealthMonitor:
 [bold magenta]Runtime:[/bold magenta] {data.get('runtime_version', 'N/A')}"""
         
         # Validators panel
-        validator_content = f"""[bold green]Total:[/bold green] {data.get('validators', 'N/A')}
-[bold blue]Active:[/bold blue] {data.get('active_validators', 'N/A')}
-[bold yellow]Supply:[/bold yellow] {data.get('total_supply', 'N/A')}"""
+        validator_content = f"""[bold green]Active:[/bold green] {data.get('active_validators', 'N/A')}
+[bold blue]Candidates:[/bold blue] {data.get('validator_candidates', 'N/A')}"""
         
         # Staking panel
-        staking_content = f"""[bold green]Era:[/bold green] {data.get('current_era', 'N/A')}
-[bold blue]Duration:[/bold blue] 24 hours
-[bold yellow]Validators:[/bold yellow] {data.get('validators', 'N/A')}"""
+        staking_content = f"""[bold green]Active era:[/bold green] {data.get('active_era', 'N/A')}
+[bold blue]Total stake:[/bold blue] {data.get('total_stake', 'N/A')}
+[bold yellow]DOT supply:[/bold yellow] {data.get('total_supply', 'N/A')}"""
         
         # Governance panel
-        gov_content = f"""[bold green]Referendums:[/bold green] {data.get('referendums', 'N/A')}
-[bold blue]Council:[/bold blue] {data.get('council_size', 'N/A')}
-[bold yellow]Proposals:[/bold yellow] {data.get('proposals', 'N/A')}
-[bold magenta]System:[/bold magenta] {data.get('governance', 'Unknown')}"""
+        gov_content = f"""[bold green]Referendums to date:[/bold green] {data.get('referendums', 'N/A')}
+[bold blue]In the deciding phase:[/bold blue] {data.get('deciding', 'N/A')}"""
         
         # Status panel
         uptime = datetime.now() - self.start_time
         status_content = f"""[bold green]Status:[/bold green] {'🟢 Running' if self.running else '🔴 Stopped'}
 [bold blue]Uptime:[/bold blue] {str(uptime).split('.')[0]}
-[bold yellow]Blocks:[/bold yellow] {self.blocks_processed}
+[bold yellow]Refreshes:[/bold yellow] {self.refreshes}
 [bold magenta]Updated:[/bold magenta] {datetime.now().strftime('%H:%M:%S')}"""
         
         # Create layout
@@ -255,33 +235,39 @@ class PolkadotHealthMonitor:
         sys.exit(0)
 
 @click.command()
-@click.option('--endpoint', '-e', 
-              default='YOUR_CHAINSTACK_WSS_ENDPOINT',
-              help='Chainstack endpoint')
+@click.option('--relay', 
+              default='YOUR_RELAY_CHAIN_WSS_ENDPOINT',
+              help='WebSocket endpoint of the Polkadot Mainnet node')
+@click.option('--asset-hub', 
+              default='YOUR_ASSET_HUB_WSS_ENDPOINT',
+              help='WebSocket endpoint of the Polkadot Asset Hub Mainnet node')
 @click.option('--refresh', '-r', default=10, help='Refresh interval (seconds)')
-def main(endpoint: str, refresh: int):
+def main(relay: str, asset_hub: str, refresh: int):
     """🟡 Polkadot Network Health Monitor 📊"""
     
     console.print(Panel.fit(
         """🟡 [bold yellow]Polkadot Network Health Monitor[/bold yellow] 📊
 
 Real-time monitoring of:
-• Network statistics & block production
-• Validator performance metrics  
-• Staking analysis & governance activity
+• Relay chain blocks & active validators
+• Staking & DOT supply on Asset Hub
+• Referendums on Asset Hub
 
 [italic]Powered by Chainstack infrastructure[/italic]""",
         border_style="bold blue"
     ))
     
-    monitor = PolkadotHealthMonitor(endpoint)
+    monitor = PolkadotHealthMonitor(relay, asset_hub)
     monitor.start_monitoring(refresh_interval=refresh)
 
 if __name__ == "__main__":
     main() 
 ```
 
-where `YOUR_CHAINSTACK_WSS_ENDPOINT` is your Chainstack WebSocket endpoint.
+where:
+
+- YOUR_RELAY_CHAIN_WSS_ENDPOINT — the WebSocket endpoint of your Polkadot Mainnet node.
+- YOUR_ASSET_HUB_WSS_ENDPOINT — the WebSocket endpoint of your Polkadot Asset Hub Mainnet node.
 
 ## Conclusion
 
