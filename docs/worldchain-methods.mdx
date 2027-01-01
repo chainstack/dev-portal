@@ -5,76 +5,84 @@ description: Complete reference of World Chain JSON-RPC methods supported on Cha
 
 Our pricing is simple: 1 RU per full request, 2 RUs per archive. For which EVM methods are full vs archive, see [Request units — EVM methods affected by block age](/docs/request-units#evm-methods-affected-by-block-age).
 
-World Chain is an [OP Stack](https://docs.optimism.io/) layer 2 built by [World](https://world.org/). Chain ID is `480`. Chainstack nodes run the `world-chain` execution client, a fork of [Reth](https://github.com/paradigmxyz/reth), and report `world-chain/v2.4.0` from `web3_clientVersion`. The availability below applies to World Chain Mainnet on Global Nodes.
+World Chain is an EVM-compatible layer 2 blockchain from [World](https://world.org/) that is designed to give priority to verified humans over bots. It is built on the [OP Stack](https://docs.optimism.io/) and settles on Ethereum. World Chain Mainnet has the chain ID `480` and uses ETH for gas. Chainstack nodes run [world-chain](https://github.com/worldcoin/world-chain), a fork of [Reth](https://github.com/paradigmxyz/reth).
 
-## Both debug and trace are available
+With a World Chain node on Chainstack, you can use the standard Ethereum methods to read data, send transactions, query event logs, and follow new blocks and events. On a [paid plan](https://chainstack.com/pricing/), you can also trace transactions, blocks, and calls with both the `debug_*` and the `trace_*` methods. This page covers World Chain Mainnet on Global Nodes.
 
-World Chain exposes the `debug_*` and the `trace_*` namespaces in full. Every trace method works, including `trace_block`, `trace_transaction`, `trace_filter`, `trace_callMany`, and `trace_replayBlockTransactions`. Both namespaces need a [paid plan](https://chainstack.com/pricing/) — see [Debug and trace APIs](/docs/debug-and-trace-apis#world-chain).
+## Debug and tracing
 
-For tracer selection, the native tracers `callTracer`, `prestateTracer`, `4byteTracer`, and `noopTracer` are enabled. `flatCallTracer` and `muxTracer` are not — see [Available native tracers](/docs/limits#available-native-tracers).
+Tracing needs a [paid plan](https://chainstack.com/pricing/). Choose the methods depending on what you need:
 
-<Note>
-  `rpc_modules` is not available on World Chain — it returns `-32601 Method not found`. Do not use it to work out which namespaces you have; use the table below.
-</Note>
+- One transaction — `debug_traceTransaction` or `trace_transaction`.
+- All transactions in a block — `debug_traceBlockByNumber`, `debug_traceBlockByHash`, or `trace_block`.
+- A call that you don't send as a transaction — `debug_traceCall` or `trace_call`. For several calls that depend on each other, use `trace_callMany`.
+- Calls from or to an address across blocks — `trace_filter`.
 
-## The transaction pool is not served
+`trace_transaction` and `trace_block` return a flat list of calls. With the `debug_*` methods, you choose the output with a tracer:
 
-The `txpool_*` namespace is not available on World Chain. `txpool_status`, `txpool_content`, `txpool_contentFrom`, and `txpool_inspect` all return `-32601`. There is no archive-mode or plan upgrade that turns them on, because World Chain is an OP Stack chain and pending transactions stay with the sequencer.
+- `callTracer` — the tree of internal calls, with the gas, value, input, and output of each call.
+- `prestateTracer` — the state of the accounts that a transaction touches.
+- `4byteTracer` — the function selectors that were called, with the size of the call data.
+- `noopTracer` — an empty result, for testing your setup.
 
-## Pending transactions are accepted but never delivered
+The `flatCallTracer` and `muxTracer` tracers aren't available on World Chain. For the tracers on each network, see [Available native tracers](/docs/limits#available-native-tracers).
 
-`eth_newPendingTransactionFilter` returns a filter ID and `eth_subscribe("newPendingTransactions")` returns a subscription ID, so both look like they worked. Neither ever delivers a transaction — the subscription produced zero events over a 16-second window against a chain that was confirming transactions throughout.
+Some `debug_*` methods that Geth has, such as `debug_accountRange`, return `null` on World Chain instead of data or an error. The method table marks them as unavailable, with the comment "returns `null`". To read contract storage, use `eth_getStorageAt` in place of `debug_storageRangeAt`, as described in [Using eth\_getStorageAt instead of debug\_storageRangeAt on Reth](/docs/using-eth_getstorageat-instead-of-debug_storagerangeat-on-reth).
 
-`eth_getBlockByNumber("pending")` does return a block, unlike on [Arc](/docs/arc-methods), so that call is safe to make. See [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access) for how World Chain compares with the other EVM chains.
+If your code calls `rpc_modules` to find out which namespaces a node has, use the method table on this page instead, because World Chain doesn't have that method. For tracing on other networks, see [Debug and trace APIs](/docs/debug-and-trace-apis).
 
-## Filters on a load-balanced endpoint
+## Events and logs
 
-A [Global Node](/docs/global-elastic-node) endpoint is load balanced across backends, and a filter created by `eth_newFilter` or `eth_newBlockFilter` lives on the single backend that created it. A follow-up `eth_getFilterChanges` that lands on a different backend returns `-32602 filter not found`. Poll with [eth\_getLogs](/reference/ethereum-getlogs) over an explicit block range instead, or use a WSS subscription, which holds one connection to one backend for its lifetime.
+To follow new blocks and contract events in real time, subscribe to `newHeads` or `logs` with `eth_subscribe` over WebSocket. A subscription ends when the connection drops. After you reconnect, subscribe again, and get the blocks and events that you missed by block number. To get past events, use [`eth_getLogs`](/reference/ethereum-getlogs) with an explicit block range. For the limits on each plan, see [EVM range limits](/docs/limits#evm-range-limits).
 
-## Block time and archive billing
+`eth_newFilter` and `eth_newBlockFilter` also work, but a filter exists only on the node that created it, and a [Global Node](/docs/global-elastic-node) endpoint balances your requests across several nodes. If a later `eth_getFilterChanges` request reaches another node, it returns `filter not found`. Use `eth_getLogs` or a WebSocket subscription instead. A subscription keeps one connection to one node for as long as it is open.
 
-World Chain produces a block roughly every 2 seconds. The standard EVM rule — 127 or more blocks behind the tip bills as archive — therefore covers about 4 minutes of history, against roughly 25 minutes on Ethereum. Plan for historical queries to bill as archive sooner than they would on Ethereum.
+## Pending transactions
 
-## Legacy debug methods
+The World Chain sequencer keeps pending transactions private until it includes them in a block. A `newPendingTransactions` subscription and a pending transaction filter both start without an error and stay empty. To follow transactions once they are in a block, subscribe to `newHeads` over WebSocket, and read each new block.
 
-The `world-chain` client inherits Reth's behavior of registering a number of Geth-era `debug_*` methods and then returning `null` for them rather than an error. They are marked unavailable below, because a `null` response carries no data. Use `debug_traceTransaction`, `debug_traceBlockByNumber`, `debug_traceBlockByHash`, and `debug_traceCall` instead, or `eth_getStorageAt` in place of `debug_storageRangeAt` — see [Using eth\_getStorageAt instead of debug\_storageRangeAt on Reth](/docs/using-eth_getstorageat-instead-of-debug_storagerangeat-on-reth).
+For the same reason, the `txpool_*` methods aren't available on any plan or in any node mode. `eth_getBlockByNumber` with the `pending` tag does return a block. For how other networks handle pending transactions, see [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access).
+
+## Historical data and request units
+
+For the [methods affected by block age](/docs/request-units#evm-methods-affected-by-block-age), a request for a block that is 127 or more blocks behind the latest one counts as an archive request. The Developer plan doesn't include archive data, so these requests need a [paid plan](https://chainstack.com/pricing/). World Chain produces a block about every 2 seconds, so 127 blocks cover about 4 minutes, compared to about 25 minutes on Ethereum. Expect historical requests with these methods to count as archive sooner than on Ethereum.
 
 ## Method availability
 
 | Method                                    | Availability | Comment |
 | ----------------------------------------- | ------------ | ------- |
-| debug\_accountRange                       | <Icon icon="xmark"  iconType="solid" />            | registered but returns `null` on Reth |
-| debug\_chaindbProperty                    | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_codeByHash                         | <Icon icon="xmark"  iconType="solid" />            | registered but returns `null` on Reth |
-| debug\_dumpBlock                          | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_getAccessibleState                 | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
+| debug\_accountRange                       | <Icon icon="xmark"  iconType="solid" />            | returns `null` |
+| debug\_chaindbProperty                    | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_codeByHash                         | <Icon icon="xmark"  iconType="solid" />            | returns `null` |
+| debug\_dumpBlock                          | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_getAccessibleState                 | <Icon icon="xmark"  iconType="solid" />            |  |
 | debug\_getBadBlocks                       | <Icon icon="square-check"  iconType="solid" />            | returns an empty array |
-| debug\_getModifiedAccountsByHash          | <Icon icon="xmark"  iconType="solid" />            | registered but returns `null` on Reth |
-| debug\_getModifiedAccountsByNumber        | <Icon icon="xmark"  iconType="solid" />            | returns `-32602 Invalid params` for every argument form |
+| debug\_getModifiedAccountsByHash          | <Icon icon="xmark"  iconType="solid" />            | returns `null` |
+| debug\_getModifiedAccountsByNumber        | <Icon icon="xmark"  iconType="solid" />            |  |
 | debug\_getRawBlock                        | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_getRawHeader                       | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_getRawReceipts                     | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_getRawTransaction                  | <Icon icon="square-check"  iconType="solid" />            |  |
-| debug\_getTrieFlushInterval               | <Icon icon="xmark"  iconType="solid" />            | not implemented by Reth |
+| debug\_getTrieFlushInterval               | <Icon icon="xmark"  iconType="solid" />            |  |
 | debug\_intermediateRoots                  | <Icon icon="square-check"  iconType="solid" />            |  |
-| debug\_preimage                           | <Icon icon="xmark"  iconType="solid" />            | registered but returns `null` on Reth |
-| debug\_printBlock                         | <Icon icon="xmark"  iconType="solid" />            | registered but returns `null` on Reth |
-| debug\_storageRangeAt                     | <Icon icon="xmark"  iconType="solid" />            | registered but returns `null` on Reth — use `eth_getStorageAt` |
-| debug\_traceBadBlock                      | <Icon icon="square-check"  iconType="solid" />            | returns `-32603 bad block not found in cache` when the chain has no bad blocks |
+| debug\_preimage                           | <Icon icon="xmark"  iconType="solid" />            | returns `null` |
+| debug\_printBlock                         | <Icon icon="xmark"  iconType="solid" />            | returns `null` |
+| debug\_storageRangeAt                     | <Icon icon="xmark"  iconType="solid" />            | returns `null`, use `eth_getStorageAt` |
+| debug\_traceBadBlock                      | <Icon icon="square-check"  iconType="solid" />            | returns an error if the chain has no bad blocks |
 | debug\_traceBlock                         | <Icon icon="square-check"  iconType="solid" />            | takes an RLP-encoded block |
 | debug\_traceBlockByHash                   | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_traceBlockByNumber                 | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_traceCall                          | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_traceTransaction                   | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_accounts                             | <Icon icon="square-check"  iconType="solid" />            | returns an empty array — no unlocked accounts on a hosted node |
-| eth\_baseFee                              | <Icon icon="square-check"  iconType="solid" />            | Current base fee per gas              |
+| eth\_accounts                             | <Icon icon="square-check"  iconType="solid" />            | returns an empty array |
+| eth\_baseFee                              | <Icon icon="square-check"  iconType="solid" />            | current base fee per gas |
 | eth\_blobBaseFee                          | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_blockNumber                          | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_call                                 | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_capabilities                         | <Icon icon="square-check"  iconType="solid" />            | Data retention and head               |
+| eth\_capabilities                         | <Icon icon="square-check"  iconType="solid" />            | data retention and head |
 | eth\_chainId                              | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_coinbase                             | <Icon icon="xmark"  iconType="solid" />            | not implemented by Reth — returns `-32603 unimplemented` |
-| eth\_config                               | <Icon icon="square-check"  iconType="solid" />            | Chain config (EIP-7910)               |
+| eth\_coinbase                             | <Icon icon="xmark"  iconType="solid" />            |  |
+| eth\_config                               | <Icon icon="square-check"  iconType="solid" />            | chain configuration (EIP-7910) |
 | eth\_createAccessList                     | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_estimateGas                          | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_feeHistory                           | <Icon icon="square-check"  iconType="solid" />            |  |
@@ -87,7 +95,7 @@ The `world-chain` client inherits Reth's behavior of registering a number of Get
 | eth\_getBlockTransactionCountByHash       | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getBlockTransactionCountByNumber     | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getCode                              | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_getFilterChanges                     | <Icon icon="square-check"  iconType="solid" />            | filters are node-local — see [Filters on a load-balanced endpoint](#filters-on-a-load-balanced-endpoint) |
+| eth\_getFilterChanges                     | <Icon icon="square-check"  iconType="solid" />            | can return `filter not found`, see [Events and logs](#events-and-logs) |
 | eth\_getFilterLogs                        | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getHeaderByHash                      | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getHeaderByNumber                    | <Icon icon="square-check"  iconType="solid" />            |  |
@@ -101,28 +109,28 @@ The `world-chain` client inherits Reth's behavior of registering a number of Get
 | eth\_getTransactionBySenderAndNonce       | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getTransactionCount                  | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getTransactionReceipt                | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_getUncleByBlockHashAndIndex          | <Icon icon="square-check"  iconType="solid" />            | always null — World Chain has no uncles |
-| eth\_getUncleByBlockNumberAndIndex        | <Icon icon="square-check"  iconType="solid" />            | always null — World Chain has no uncles |
+| eth\_getUncleByBlockHashAndIndex          | <Icon icon="square-check"  iconType="solid" />            | always `null`, because World Chain has no uncles |
+| eth\_getUncleByBlockNumberAndIndex        | <Icon icon="square-check"  iconType="solid" />            | always `null`, because World Chain has no uncles |
 | eth\_getUncleCountByBlockHash             | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getUncleCountByBlockNumber           | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_hashrate                             | <Icon icon="square-check"  iconType="solid" />            | always `0x0` |
 | eth\_maxPriorityFeePerGas                 | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_mining                               | <Icon icon="xmark"  iconType="solid" />            | not implemented by Reth — returns `-32603 unimplemented` |
+| eth\_mining                               | <Icon icon="xmark"  iconType="solid" />            |  |
 | eth\_newBlockFilter                       | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_newFilter                            | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_newPendingTransactionFilter          | <Icon icon="square-check"  iconType="solid" />            | accepts the filter but never returns a transaction — see [Pending transactions](#pending-transactions-are-accepted-but-never-delivered) |
+| eth\_newPendingTransactionFilter          | <Icon icon="square-check"  iconType="solid" />            | stays empty, see [Pending transactions](#pending-transactions) |
 | eth\_protocolVersion                      | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_sendRawTransaction                   | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_sendRawTransactionSync               | <Icon icon="square-check"  iconType="solid" />            | waits for the receipt instead of returning the hash |
 | eth\_simulateV1                           | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_subscribe                            | <Icon icon="square-check"  iconType="solid" />            | WSS. `newHeads`, `logs`, and `syncing` deliver. `newPendingTransactions` subscribes but delivers nothing |
+| eth\_subscribe                            | <Icon icon="square-check"  iconType="solid" />            | WebSocket only. `newHeads`, `logs`, and `syncing`. `newPendingTransactions` stays empty |
 | eth\_syncing                              | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_uninstallFilter                      | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_unsubscribe                          | <Icon icon="square-check"  iconType="solid" />            | WSS |
+| eth\_unsubscribe                          | <Icon icon="square-check"  iconType="solid" />            | WebSocket only |
 | net\_listening                            | <Icon icon="square-check"  iconType="solid" />            |  |
 | net\_peerCount                            | <Icon icon="square-check"  iconType="solid" />            |  |
 | net\_version                              | <Icon icon="square-check"  iconType="solid" />            |  |
-| rpc\_modules                              | <Icon icon="xmark"  iconType="solid" />            | returns `-32601 Method not found` |
+| rpc\_modules                              | <Icon icon="xmark"  iconType="solid" />            |  |
 | trace\_block                              | <Icon icon="square-check"  iconType="solid" />            |  |
 | trace\_call                               | <Icon icon="square-check"  iconType="solid" />            |  |
 | trace\_callMany                           | <Icon icon="square-check"  iconType="solid" />            |  |
@@ -132,9 +140,9 @@ The `world-chain` client inherits Reth's behavior of registering a number of Get
 | trace\_replayBlockTransactions            | <Icon icon="square-check"  iconType="solid" />            |  |
 | trace\_replayTransaction                  | <Icon icon="square-check"  iconType="solid" />            |  |
 | trace\_transaction                        | <Icon icon="square-check"  iconType="solid" />            |  |
-| txpool\_content                           | <Icon icon="xmark"  iconType="solid" />            | the `txpool_*` namespace is not served on World Chain |
-| txpool\_contentFrom                       | <Icon icon="xmark"  iconType="solid" />            | the `txpool_*` namespace is not served on World Chain |
-| txpool\_inspect                           | <Icon icon="xmark"  iconType="solid" />            | the `txpool_*` namespace is not served on World Chain |
-| txpool\_status                            | <Icon icon="xmark"  iconType="solid" />            | the `txpool_*` namespace is not served on World Chain |
+| txpool\_content                           | <Icon icon="xmark"  iconType="solid" />            | pending transactions are private to the sequencer |
+| txpool\_contentFrom                       | <Icon icon="xmark"  iconType="solid" />            | pending transactions are private to the sequencer |
+| txpool\_inspect                           | <Icon icon="xmark"  iconType="solid" />            | pending transactions are private to the sequencer |
+| txpool\_status                            | <Icon icon="xmark"  iconType="solid" />            | pending transactions are private to the sequencer |
 | web3\_clientVersion                       | <Icon icon="square-check"  iconType="solid" />            |  |
 | web3\_sha3                                | <Icon icon="square-check"  iconType="solid" />            |  |

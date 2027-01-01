@@ -5,46 +5,62 @@ description: "Complete reference of Elysium JSON-RPC methods supported on Chains
 
 Our pricing is simple: 1 RU per full request, 2 RUs per archive. For which EVM methods are full vs archive, see [Request units — EVM methods affected by block age](/docs/request-units#evm-methods-affected-by-block-age).
 
-Elysium is an Arbitrum Orbit chain from Kinetiq that settles to HyperEVM and uses HYPE for gas. Chainstack serves Elysium Mainnet (chain ID `99901`) and Elysium Testnet (chain ID `99801`) on [Nitro](https://github.com/OffchainLabs/nitro), the Arbitrum client. The availability below applies to both networks on Global Nodes.
+Elysium is an EVM-compatible layer 2 blockchain from Kinetiq for Hyperliquid. It is an Arbitrum Orbit chain that settles on HyperEVM, and a single sequencer orders its transactions. Elysium Mainnet has the chain ID `99901`, and Elysium Testnet has the chain ID `99801`. Both use HYPE for gas. Chainstack nodes run [Nitro](https://github.com/OffchainLabs/nitro), the Arbitrum client.
 
-## Tracing
+With an Elysium node on Chainstack, you can use the standard Ethereum methods to read data, send transactions, query event logs, and follow new blocks and events. You can also send a transaction that is included only if the conditions you set hold. On a [paid plan](https://chainstack.com/pricing/), you can also trace transactions, blocks, and calls with the `debug_*` methods. This page covers Elysium Mainnet and Elysium Testnet on Global Nodes.
 
-Tracing is served through the `debug_*` namespace — `debug_traceTransaction`, `debug_traceBlockByNumber`, `debug_traceBlockByHash`, and `debug_traceCall` — back to genesis. They accept these tracers:
+## Debug and tracing
 
-- Default native tracers — `callTracer`, `prestateTracer`, `4byteTracer`, and `noopTracer`.
-- Extended tracers — `flatCallTracer`, `muxTracer`, and `erc7562Tracer`.
-- `stylusTracer` — records the host I/O calls of Stylus (WebAssembly) contracts.
-- The struct/opcode logger — used when you pass no `tracer`.
+Tracing needs a [paid plan](https://chainstack.com/pricing/). To see what happens inside a transaction, use `debug_traceTransaction`, `debug_traceBlockByNumber`, `debug_traceBlockByHash`, and `debug_traceCall`. They work for all blocks back to genesis. Choose a tracer depending on what you need:
 
-See [Available native tracers](/docs/limits#available-native-tracers).
+- `callTracer` — the tree of internal calls, with the gas, value, input, and output of each call.
+- `flatCallTracer` — the same calls as a flat list, in the Parity-style format. Elysium doesn't have the `trace_*` and `arbtrace_*` namespaces, so use this tracer when you need that format.
+- `prestateTracer` — the state of the accounts that a transaction touches.
+- `stylusTracer` — the host I/O calls of Stylus (WebAssembly) contracts.
+- `muxTracer` — the output of several tracers in one response.
+- `erc7562Tracer` — the opcodes and storage that an ERC-4337 user operation uses during validation.
+- `4byteTracer` — the function selectors that were called, with the size of the call data.
+- `noopTracer` — an empty result, for testing your setup.
 
-The Parity-style `arbtrace_*` and `trace_*` namespaces are not exposed and return `-32601`. For traces in the Parity-style flat format, use `flatCallTracer`. On Nitro, the top-level entry of a `flatCallTracer` trace, like the top-level `callTracer` frame, also carries `beforeEVMTransfers` and `afterEVMTransfers`, which list the fee payment, gas refund, and fee collection transfers. See [Debug and trace APIs](/docs/debug-and-trace-apis#elysium). For a walkthrough that reads these traces, see [Elysium: Trace internal calls and HYPE transfers](/docs/elysium-tutorial-trace-internal-calls).
+If you don't set a tracer, you get the struct/opcode log of each execution step. For the tracers on other networks, see [Available native tracers](/docs/limits#available-native-tracers).
 
-## Pending transactions are accepted but never delivered
+For example, to trace all calls in the latest block:
 
-Elysium has a single sequencer and no public mempool. `eth_newPendingTransactionFilter` returns a filter ID and `eth_subscribe("newPendingTransactions")` returns a subscription ID, but neither delivers a transaction, including the transactions you send through the same endpoint.
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "debug_traceBlockByNumber", "params": ["latest", {"tracer": "callTracer"}]}
+```
 
-`txpool_status` returns `-32601`. `txpool_content` and `txpool_inspect` return `-32601` too, because Global Nodes do not serve them on any EVM chain. See [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access).
+With `callTracer` and `flatCallTracer`, the top-level entry of a trace also has the HYPE transfers that Nitro makes before and after the EVM runs, in `beforeEVMTransfers` and `afterEVMTransfers`: the fee payment, the gas refund, and the fee collection. For a walkthrough, see [Elysium: Trace internal calls and HYPE transfers](/docs/elysium-tutorial-trace-internal-calls).
 
-## eth\_getProof window
+For tracing on other networks, see [Debug and trace APIs](/docs/debug-and-trace-apis).
 
-`eth_getProof` returns a proof only for blocks less than 127 behind the tip. A request for an older block returns `-32000 historical state <state root> is not available`. `debug_accountRange`, `debug_getModifiedAccountsByHash`, and `debug_getModifiedAccountsByNumber` read the same state and have the same window; for an older block, they return `-32000 missing trie node`. See [EVM `eth_getProof` history limits](/docs/limits#evm-eth_getproof-history-limits).
+## Events and logs
 
-## Why safe and finalized blocks lag behind the latest block
+To follow new blocks and contract events in real time, subscribe to `newHeads` or `logs` with `eth_subscribe` over WebSocket. A subscription ends when the connection drops. After you reconnect, subscribe again, and get the blocks and events that you missed by block number.
 
-On Elysium, the `safe` and `finalized` block tags trail `latest` by minutes, which is thousands of blocks. Nitro advances both tags only after the batch that contains a block lands on HyperEVM, so the two tags usually return the same block.
+To get past events, use [`eth_getLogs`](/reference/ethereum-getlogs) with an explicit block range. For the limits on each plan, see [EVM range limits](/docs/limits#evm-range-limits).
 
-A transaction receipt is available as soon as the sequencer includes the transaction in a block at `latest`. Wait for `finalized` only when your application needs the batch that contains the transaction to be on HyperEVM.
+## Pending transactions
+
+Elysium has no public mempool. A `newPendingTransactions` subscription and a pending transaction filter both start without an error and stay empty, even for the transactions that you send through the same endpoint. To follow transactions once they are in a block, subscribe to `newHeads` over WebSocket, and read each new block.
+
+The `txpool_*` methods aren't available. For how other networks handle pending transactions, see [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access).
+
+## Transaction confirmations
+
+A transaction receipt is available as soon as the sequencer includes the transaction in a block at `latest`.
+
+Wait for the `finalized` block tag only when your application needs the batch that contains the transaction to be on HyperEVM. Nitro moves `safe` and `finalized` forward only after a batch lands there, so the two tags usually return the same block and trail `latest` by minutes, which is thousands of blocks.
 
 ## Conditional transactions
 
-`eth_sendRawTransactionConditional` sends a signed transaction that the sequencer includes only if the conditions you set hold in the block it builds. The method takes the signed transaction and an options object with any of these fields:
+To send a transaction that the sequencer includes only if certain conditions hold in the block it builds, use `eth_sendRawTransactionConditional`. The method takes the signed transaction and an options object with any of these fields:
 
 - `knownAccounts` — a map of contract addresses to the expected storage root hash, or to the expected values of specific storage slots
 - `blockNumberMin` and `blockNumberMax` — a range for the HyperEVM block number
 - `timestampMin` and `timestampMax` — a range for the Elysium block timestamp, in seconds
 
-The block-number conditions compare against the parent chain block number, which each Elysium block reports in its `l1BlockNumber` field, not against the Elysium block number. Take the bounds from `l1BlockNumber`. A range built from Elysium block numbers rejects or accepts the transaction at the wrong time, because the two chains produce blocks at different rates.
+Take the block number bounds from the `l1BlockNumber` field of an Elysium block, which holds the HyperEVM block number. Don't use Elysium block numbers: the two chains produce blocks at different rates, so a range built from Elysium block numbers rejects or accepts the transaction at the wrong time.
 
 <CodeGroup>
 ```shell cURL
@@ -62,14 +78,20 @@ curl -X POST YOUR_CHAINSTACK_ENDPOINT \
 ```
 </CodeGroup>
 
-When a condition does not hold, the method returns `-32003` and names the condition, for example `-32003 BlockNumberMax condition not met`, and the sequencer does not include the transaction.
+If a condition doesn't hold, the sequencer doesn't include the transaction. The method returns the error code `-32003` and names the condition, for example `BlockNumberMax condition not met`.
+
+## State proofs and recent state
+
+Use `eth_getProof` to get a cryptographic proof of an account balance or a storage value. It works only for blocks that are less than 127 blocks behind the latest one, and returns an error for older blocks. For the limits on other networks, see [EVM `eth_getProof` history limits](/docs/limits#evm-eth_getproof-history-limits).
+
+The same limit applies to `debug_accountRange`, `debug_getModifiedAccountsByHash`, and `debug_getModifiedAccountsByNumber`.
 
 ## Method availability
 
 | Method                                       | Availability | Comment |
 | ---------------------------------------------| ------------ | ------- |
 | arb\_getRawBlockMetadata                     | <Icon icon="xmark"  iconType="solid" />            | returns `null` |
-| arbtrace\_block                              | <Icon icon="xmark"  iconType="solid" />            | Parity-style trace not exposed; use `debug_*` tracers |
+| arbtrace\_block                              | <Icon icon="xmark"  iconType="solid" />            | use `debug_traceBlockByNumber` with `flatCallTracer` |
 | arbtrace\_call                               | <Icon icon="xmark"  iconType="solid" />            |  |
 | arbtrace\_callMany                           | <Icon icon="xmark"  iconType="solid" />            |  |
 | arbtrace\_filter                             | <Icon icon="xmark"  iconType="solid" />            |  |
@@ -77,13 +99,13 @@ When a condition does not hold, the method returns `-32003` and names the condit
 | arbtrace\_replayBlockTransactions            | <Icon icon="xmark"  iconType="solid" />            |  |
 | arbtrace\_replayTransaction                  | <Icon icon="xmark"  iconType="solid" />            |  |
 | arbtrace\_transaction                        | <Icon icon="xmark"  iconType="solid" />            |  |
-| debug\_accountRange                          | <Icon icon="square-check"  iconType="solid" />            | blocks less than 127 behind the tip only — see [eth\_getProof window](#eth_getproof-window) |
-| debug\_chaindbProperty                       | <Icon icon="xmark"  iconType="solid" />            | not available on Global Nodes |
-| debug\_dumpBlock                             | <Icon icon="xmark"  iconType="solid" />            | not available on Global Nodes |
-| debug\_getAccessibleState                    | <Icon icon="xmark"  iconType="solid" />            | not available on Global Nodes |
+| debug\_accountRange                          | <Icon icon="square-check"  iconType="solid" />            | blocks less than 127 behind the latest one, see [State proofs and recent state](#state-proofs-and-recent-state) |
+| debug\_chaindbProperty                       | <Icon icon="xmark"  iconType="solid" />            | not served on Global Nodes |
+| debug\_dumpBlock                             | <Icon icon="xmark"  iconType="solid" />            | not served on Global Nodes |
+| debug\_getAccessibleState                    | <Icon icon="xmark"  iconType="solid" />            | not served on Global Nodes |
 | debug\_getBadBlocks                          | <Icon icon="square-check"  iconType="solid" />            |  |
-| debug\_getModifiedAccountsByHash             | <Icon icon="square-check"  iconType="solid" />            | blocks less than 127 behind the tip only — see [eth\_getProof window](#eth_getproof-window) |
-| debug\_getModifiedAccountsByNumber           | <Icon icon="square-check"  iconType="solid" />            | blocks less than 127 behind the tip only — see [eth\_getProof window](#eth_getproof-window) |
+| debug\_getModifiedAccountsByHash             | <Icon icon="square-check"  iconType="solid" />            | blocks less than 127 behind the latest one, see [State proofs and recent state](#state-proofs-and-recent-state) |
+| debug\_getModifiedAccountsByNumber           | <Icon icon="square-check"  iconType="solid" />            | blocks less than 127 behind the latest one, see [State proofs and recent state](#state-proofs-and-recent-state) |
 | debug\_getRawBlock                           | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_getRawHeader                          | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_getRawReceipts                        | <Icon icon="square-check"  iconType="solid" />            |  |
@@ -91,25 +113,25 @@ When a condition does not hold, the method returns `-32003` and names the condit
 | debug\_intermediateRoots                     | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_preimage                              | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_printBlock                            | <Icon icon="square-check"  iconType="solid" />            |  |
-| debug\_storageRangeAt                        | <Icon icon="xmark"  iconType="solid" />            | returns `-32603 method handler crashed`; use eth_getStorageAt |
-| debug\_traceBadBlock                         | <Icon icon="square-check"  iconType="solid" />            | returns `-32000 bad block <hash> not found` when the chain has no bad blocks |
+| debug\_storageRangeAt                        | <Icon icon="xmark"  iconType="solid" />            | use `eth_getStorageAt` |
+| debug\_traceBadBlock                         | <Icon icon="square-check"  iconType="solid" />            | returns an error if the chain has no bad blocks |
 | debug\_traceBlockByHash                      | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_traceBlockByNumber                    | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_traceCall                             | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_traceTransaction                      | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_accounts                                | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_baseFee                                 | <Icon icon="square-check"  iconType="solid" />            | Current base fee per gas|
+| eth\_baseFee                                 | <Icon icon="square-check"  iconType="solid" />            | current base fee per gas |
 | eth\_blobBaseFee                             | <Icon icon="xmark"  iconType="solid" />            | returns `null` |
 | eth\_blockNumber                             | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_call                                    | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_capabilities                            | <Icon icon="square-check"  iconType="solid" />            | Data retention and head|
+| eth\_capabilities                            | <Icon icon="square-check"  iconType="solid" />            | data retention and head |
 | eth\_chainId                                 | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_config                                  | <Icon icon="square-check"  iconType="solid" />            | Chain config (EIP-7910)|
+| eth\_config                                  | <Icon icon="square-check"  iconType="solid" />            | chain configuration (EIP-7910) |
 | eth\_createAccessList                        | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_estimateGas                             | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_feeHistory                              | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_gasPrice                                | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_getAccount                              | <Icon icon="xmark"  iconType="solid" />            | use eth_getBalance / eth_getCode / eth_getTransactionCount |
+| eth\_getAccount                              | <Icon icon="xmark"  iconType="solid" />            | use `eth_getBalance`, `eth_getCode`, and `eth_getTransactionCount` |
 | eth\_getBalance                              | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getBlockByHash                          | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getBlockByNumber                        | <Icon icon="square-check"  iconType="solid" />            |  |
@@ -122,7 +144,7 @@ When a condition does not hold, the method returns `-32003` and names the condit
 | eth\_getHeaderByHash                         | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getHeaderByNumber                       | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getLogs                                 | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_getProof                                | <Icon icon="square-check"  iconType="solid" />            | blocks less than 127 behind the tip only — see [eth\_getProof window](#eth_getproof-window) |
+| eth\_getProof                                | <Icon icon="square-check"  iconType="solid" />            | blocks less than 127 behind the latest one, see [State proofs and recent state](#state-proofs-and-recent-state) |
 | eth\_getRawTransactionByBlockHashAndIndex    | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getRawTransactionByBlockNumberAndIndex  | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getRawTransactionByHash                 | <Icon icon="square-check"  iconType="solid" />            |  |
@@ -141,16 +163,16 @@ When a condition does not hold, the method returns `-32003` and names the condit
 | eth\_maxPriorityFeePerGas                    | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_newBlockFilter                          | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_newFilter                               | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_newPendingTransactionFilter             | <Icon icon="square-check"  iconType="solid" />            | accepts the filter but never returns a transaction — see [Pending transactions](#pending-transactions-are-accepted-but-never-delivered) |
+| eth\_newPendingTransactionFilter             | <Icon icon="square-check"  iconType="solid" />            | stays empty, see [Pending transactions](#pending-transactions) |
 | eth\_protocolVersion                         | <Icon icon="xmark"  iconType="solid" />            |  |
 | eth\_sendRawTransaction                      | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_sendRawTransactionConditional           | <Icon icon="square-check"  iconType="solid" />            | Nitro-specific — see [Conditional transactions](#conditional-transactions) |
+| eth\_sendRawTransactionConditional           | <Icon icon="square-check"  iconType="solid" />            | see [Conditional transactions](#conditional-transactions) |
 | eth\_sendRawTransactionSync                  | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_simulateV1                              | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_subscribe                               | <Icon icon="square-check"  iconType="solid" />            | WSS. `newHeads` and `logs` deliver. `newPendingTransactions` subscribes but delivers nothing; `syncing` returns `-32601` |
+| eth\_subscribe                               | <Icon icon="square-check"  iconType="solid" />            | WebSocket only. `newHeads` and `logs`. `newPendingTransactions` stays empty, and `syncing` isn't supported |
 | eth\_syncing                                 | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_uninstallFilter                         | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_unsubscribe                             | <Icon icon="square-check"  iconType="solid" />            | WSS |
+| eth\_unsubscribe                             | <Icon icon="square-check"  iconType="solid" />            | WebSocket only |
 | net\_listening                               | <Icon icon="xmark"  iconType="solid" />            |  |
 | net\_peerCount                               | <Icon icon="xmark"  iconType="solid" />            |  |
 | net\_version                                 | <Icon icon="square-check"  iconType="solid" />            |  |

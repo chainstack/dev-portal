@@ -5,88 +5,95 @@ description: Complete reference of Stable JSON-RPC methods supported on Chainsta
 
 Our pricing is simple: 1 RU per full request, 2 RUs per archive. For which EVM methods are full vs archive, see [Request units — EVM methods affected by block age](/docs/request-units#evm-methods-affected-by-block-age).
 
-Stable is an EVM-compatible layer 1. Chain ID is `988`. Chainstack nodes run the `stabled` client, which is built on the Cosmos SDK and serves an Ethereum-compatible JSON-RPC surface on top of it. The availability below applies to Stable Mainnet on Global Nodes.
+Stable is an EVM-compatible layer 1 blockchain for stablecoin payments, with delegated proof-of-stake consensus. A transaction on Stable is final as soon as it is in a block. Stable Mainnet has the chain ID `988` and uses USDT0 for gas. Chainstack nodes run `stabled`, a client that is built on the Cosmos SDK and serves an Ethereum-compatible JSON-RPC API.
 
-## The trace namespace is not served
+With a Stable node on Chainstack, you can use the standard Ethereum methods to read data, send transactions, query event logs, and follow new blocks and events. On a [paid plan](https://chainstack.com/pricing/), you can also trace transactions, blocks, and calls with the `debug_*` methods. This page covers Stable Mainnet on Global Nodes.
 
-<Warning>
-  Stable serves `debug_*` but not `trace_*`. All nine Parity-style trace methods return `-32601`: `trace_block`, `trace_transaction`, `trace_call`, `trace_callMany`, `trace_filter`, `trace_get`, `trace_rawTransaction`, `trace_replayBlockTransactions`, and `trace_replayTransaction`.
+## Debug and tracing
 
-  If you are porting code from Ethereum, Arc, or World Chain, swap the calls before you deploy:
+Tracing needs a [paid plan](https://chainstack.com/pricing/). To see what happens inside a transaction, use `debug_traceTransaction`, `debug_traceBlockByNumber`, `debug_traceBlockByHash`, and `debug_traceCall`. Choose a tracer depending on what you need:
 
-  | Instead of | Use |
-  | ---------- | --- |
-  | `trace_block` | `debug_traceBlockByNumber` with `{"tracer": "callTracer"}` |
-  | `trace_transaction` | `debug_traceTransaction` with `{"tracer": "callTracer"}` |
-  | `trace_call` | `debug_traceCall` with `{"tracer": "callTracer"}` |
-</Warning>
+- `callTracer` — the tree of internal calls, with the gas, value, input, and output of each call.
+- `prestateTracer` — the state of the accounts that a transaction touches.
+- `4byteTracer` — the function selectors that were called, with the size of the call data.
+- `noopTracer` — an empty result, for testing your setup.
 
-`rpc_modules` is available on Stable and reports the served namespaces accurately: `debug`, `eth`, `net`, `rpc`, `txpool`, and `web3`.
+For example, to trace all calls in the latest block:
 
-The available tracing methods are `debug_traceTransaction`, `debug_traceBlockByNumber`, `debug_traceBlockByHash`, and `debug_traceCall`, all of which need a [paid plan](https://chainstack.com/pricing/) — see [Debug and trace APIs](/docs/debug-and-trace-apis#stable). The native tracers `callTracer`, `prestateTracer`, `4byteTracer`, and `noopTracer` are enabled; `flatCallTracer` and `muxTracer` are not — see [Available native tracers](/docs/limits#available-native-tracers).
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "debug_traceBlockByNumber", "params": ["latest", {"tracer": "callTracer"}]}
+```
 
-## Pending transactions are accepted but never delivered
+Stable doesn't have the `trace_*` namespace. If you move code that uses it from another network, such as Ethereum, Arc, or World Chain, replace the methods and set `callTracer` in each request:
 
-`txpool_status` responds on Stable, but it always reports an empty pool. Across 30 samples taken every 4 seconds over two minutes, `txpool_status` returned `pending: 0x0, queued: 0x0` every time, while 52 transactions confirmed in new blocks over the same window. The pool is not exposed through the EVM JSON-RPC layer. `txpool_content`, `txpool_contentFrom`, and `txpool_inspect` return `-32601`, because Global Nodes do not serve them on any EVM chain.
+| Instead of | Use with `{"tracer": "callTracer"}` |
+| ---------- | --- |
+| `trace_block` | `debug_traceBlockByNumber` |
+| `trace_transaction` | `debug_traceTransaction` |
+| `trace_call` | `debug_traceCall` |
 
-`eth_newPendingTransactionFilter` and `eth_subscribe("newPendingTransactions")` both hand back an ID and then deliver nothing. Do not build a pending-transaction feed on Stable. See [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access).
+The `flatCallTracer` and `muxTracer` tracers aren't available on Stable. For the tracers on each network, see [Available native tracers](/docs/limits#available-native-tracers). For tracing on other networks, see [Debug and trace APIs](/docs/debug-and-trace-apis).
 
-## Filters on a load-balanced endpoint
+## Events and logs
 
-A [Global Node](/docs/global-elastic-node) endpoint is load balanced across backends, and a filter created by `eth_newFilter` or `eth_newBlockFilter` lives on the single backend that created it. A follow-up `eth_getFilterChanges` that lands on a different backend returns `-32000 filter not found`. Poll with [eth\_getLogs](/reference/ethereum-getlogs) over an explicit block range instead, or use a WSS subscription, which holds one connection to one backend for its lifetime.
+To follow new blocks and contract events in real time, subscribe to `newHeads` or `logs` with `eth_subscribe` over WebSocket. A subscription ends when the connection drops. After you reconnect, subscribe again, and get the blocks and events that you missed by block number. To get past events, use [`eth_getLogs`](/reference/ethereum-getlogs) with an explicit block range. For the limits on each plan, see [EVM range limits](/docs/limits#evm-range-limits).
 
-## Cosmos SDK behavior to expect
+`eth_newFilter` and `eth_newBlockFilter` also work, but a filter exists only on the node that created it, and a [Global Node](/docs/global-elastic-node) endpoint balances your requests across several nodes. If a later `eth_getFilterChanges` request reaches another node, it returns `filter not found`. Use `eth_getLogs` or a WebSocket subscription instead. A subscription keeps one connection to one node for as long as it is open.
 
-The Cosmos SDK foundation shows through in three places:
+## Pending transactions
 
-* `eth_getProof` returns a Cosmos IAVL proof, not an Ethereum Merkle-Patricia proof, so it is not a drop-in for Ethereum state-proof verification. It also needs an explicit block number — passing `latest` returns `-32000 proof queries at height <= 2 are not supported`.
-* `debug_printBlock` and `debug_intermediateRoots` return `-32000 profiling disabled in the debug namespace`.
-* `eth_createAccessList` returns `-32603 method handler crashed` for every request shape tested. Since Stable charges a flat base fee, an access list buys you nothing here anyway.
+Pending transactions aren't visible through the JSON-RPC API on Stable. A `newPendingTransactions` subscription and a pending transaction filter both start without an error and stay empty, and `txpool_status` always shows an empty pool. To follow transactions once they are in a block, subscribe to `newHeads` over WebSocket, and read each new block.
 
-`eth_blobBaseFee` is not implemented — Stable takes no blob transactions.
+The other `txpool_*` methods aren't available, because Global Nodes don't serve them on any EVM chain. For how other networks handle pending transactions, see [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access).
 
-## Block time and archive billing
+## State proofs
 
-Stable produces a block roughly every 0.7 seconds. The standard EVM rule — 127 or more blocks behind the tip bills as archive — therefore covers only about 90 seconds of history, against roughly 25 minutes on Ethereum. On Stable, expect most historical queries to bill as archive.
+Use `eth_getProof` to get a cryptographic proof of an account balance or a storage value. Set an explicit block number in each request, because the method doesn't work with `latest`.
+
+Stable returns the proof in the IAVL format of the Cosmos SDK, not as an Ethereum Merkle-Patricia proof, so Ethereum proof libraries can't check it.
+
+## Historical data and request units
+
+For the [methods affected by block age](/docs/request-units#evm-methods-affected-by-block-age), a request for a block that is 127 or more blocks behind the latest one counts as an archive request. The Developer plan doesn't include archive data, so these requests need a [paid plan](https://chainstack.com/pricing/). Stable produces a block about every 0.7 seconds, so 127 blocks cover only about 90 seconds, compared to about 25 minutes on Ethereum. Expect most of your historical requests with these methods to count as archive.
 
 ## Method availability
 
 | Method                                    | Availability | Comment |
 | ----------------------------------------- | ------------ | ------- |
-| debug\_accountRange                       | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_chaindbProperty                    | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_codeByHash                         | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_dumpBlock                          | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_getAccessibleState                 | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_getBadBlocks                       | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_getModifiedAccountsByHash          | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_getModifiedAccountsByNumber        | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
+| debug\_accountRange                       | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_chaindbProperty                    | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_codeByHash                         | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_dumpBlock                          | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_getAccessibleState                 | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_getBadBlocks                       | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_getModifiedAccountsByHash          | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_getModifiedAccountsByNumber        | <Icon icon="xmark"  iconType="solid" />            |  |
 | debug\_getRawBlock                        | <Icon icon="square-check"  iconType="solid" />            |  |
-| debug\_getRawHeader                       | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_getRawReceipts                     | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_getRawTransaction                  | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_getTrieFlushInterval               | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_intermediateRoots                  | <Icon icon="xmark"  iconType="solid" />            | returns `-32000 profiling disabled in the debug namespace` |
-| debug\_preimage                           | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_printBlock                         | <Icon icon="xmark"  iconType="solid" />            | returns `-32000 profiling disabled in the debug namespace` |
-| debug\_storageRangeAt                     | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| debug\_traceBadBlock                      | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
+| debug\_getRawHeader                       | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_getRawReceipts                     | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_getRawTransaction                  | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_getTrieFlushInterval               | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_intermediateRoots                  | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_preimage                           | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_printBlock                         | <Icon icon="xmark"  iconType="solid" />            |  |
+| debug\_storageRangeAt                     | <Icon icon="xmark"  iconType="solid" />            | use `eth_getStorageAt` |
+| debug\_traceBadBlock                      | <Icon icon="xmark"  iconType="solid" />            |  |
 | debug\_traceBlock                         | <Icon icon="square-check"  iconType="solid" />            | takes an RLP-encoded block |
 | debug\_traceBlockByHash                   | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_traceBlockByNumber                 | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_traceCall                          | <Icon icon="square-check"  iconType="solid" />            |  |
 | debug\_traceTransaction                   | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_accounts                             | <Icon icon="square-check"  iconType="solid" />            | returns an empty array — no unlocked accounts on a hosted node |
-| eth\_blobBaseFee                          | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
+| eth\_accounts                             | <Icon icon="square-check"  iconType="solid" />            | returns an empty array |
+| eth\_blobBaseFee                          | <Icon icon="xmark"  iconType="solid" />            | Stable has no blob transactions |
 | eth\_blockNumber                          | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_call                                 | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_chainId                              | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_coinbase                             | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| eth\_createAccessList                     | <Icon icon="xmark"  iconType="solid" />            | returns `-32603 method handler crashed` for every request shape tested |
+| eth\_coinbase                             | <Icon icon="xmark"  iconType="solid" />            |  |
+| eth\_createAccessList                     | <Icon icon="xmark"  iconType="solid" />            |  |
 | eth\_estimateGas                          | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_feeHistory                           | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_gasPrice                             | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_getAccount                           | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
+| eth\_getAccount                           | <Icon icon="xmark"  iconType="solid" />            |  |
 | eth\_getBalance                           | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getBlockByHash                       | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getBlockByNumber                     | <Icon icon="square-check"  iconType="solid" />            |  |
@@ -94,54 +101,54 @@ Stable produces a block roughly every 0.7 seconds. The standard EVM rule — 127
 | eth\_getBlockTransactionCountByHash       | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getBlockTransactionCountByNumber     | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getCode                              | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_getFilterChanges                     | <Icon icon="square-check"  iconType="solid" />            | filters are node-local — see [Filters on a load-balanced endpoint](#filters-on-a-load-balanced-endpoint) |
+| eth\_getFilterChanges                     | <Icon icon="square-check"  iconType="solid" />            | can return `filter not found`, see [Events and logs](#events-and-logs) |
 | eth\_getFilterLogs                        | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getHeaderByHash                      | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getHeaderByNumber                    | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getLogs                              | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_getProof                             | <Icon icon="square-check"  iconType="solid" />            | pass an explicit block number — `latest` returns `-32000 proof queries at height <= 2 are not supported`. The proof is a Cosmos IAVL proof, not an Ethereum Merkle-Patricia proof |
-| eth\_getRawTransactionByHash              | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
+| eth\_getProof                             | <Icon icon="square-check"  iconType="solid" />            | set an explicit block number. Returns a Cosmos IAVL proof, see [State proofs](#state-proofs) |
+| eth\_getRawTransactionByHash              | <Icon icon="xmark"  iconType="solid" />            |  |
 | eth\_getStorageAt                         | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getTransactionByBlockHashAndIndex    | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getTransactionByBlockNumberAndIndex  | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getTransactionByHash                 | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_getTransactionBySenderAndNonce       | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
+| eth\_getTransactionBySenderAndNonce       | <Icon icon="xmark"  iconType="solid" />            |  |
 | eth\_getTransactionCount                  | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getTransactionReceipt                | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_getUncleByBlockHashAndIndex          | <Icon icon="square-check"  iconType="solid" />            | always null — Stable has no uncles |
-| eth\_getUncleByBlockNumberAndIndex        | <Icon icon="square-check"  iconType="solid" />            | always null — Stable has no uncles |
+| eth\_getUncleByBlockHashAndIndex          | <Icon icon="square-check"  iconType="solid" />            | always `null`, because Stable has no uncles |
+| eth\_getUncleByBlockNumberAndIndex        | <Icon icon="square-check"  iconType="solid" />            | always `null`, because Stable has no uncles |
 | eth\_getUncleCountByBlockHash             | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_getUncleCountByBlockNumber           | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_hashrate                             | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
+| eth\_hashrate                             | <Icon icon="xmark"  iconType="solid" />            |  |
 | eth\_maxPriorityFeePerGas                 | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_mining                               | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
+| eth\_mining                               | <Icon icon="xmark"  iconType="solid" />            |  |
 | eth\_newBlockFilter                       | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_newFilter                            | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_newPendingTransactionFilter          | <Icon icon="square-check"  iconType="solid" />            | accepts the filter but never returns a transaction — see [Pending transactions](#pending-transactions-are-accepted-but-never-delivered) |
+| eth\_newPendingTransactionFilter          | <Icon icon="square-check"  iconType="solid" />            | stays empty, see [Pending transactions](#pending-transactions) |
 | eth\_protocolVersion                      | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_sendRawTransaction                   | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_sendRawTransactionSync               | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
+| eth\_sendRawTransactionSync               | <Icon icon="xmark"  iconType="solid" />            |  |
 | eth\_simulateV1                           | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_subscribe                            | <Icon icon="square-check"  iconType="solid" />            | WSS. `newHeads` and `logs` deliver. `newPendingTransactions` subscribes but delivers nothing; `syncing` returns `-32600 syncing subscription is not implemented` |
+| eth\_subscribe                            | <Icon icon="square-check"  iconType="solid" />            | WebSocket only. `newHeads` and `logs`. `newPendingTransactions` stays empty, and `syncing` isn't supported |
 | eth\_syncing                              | <Icon icon="square-check"  iconType="solid" />            |  |
 | eth\_uninstallFilter                      | <Icon icon="square-check"  iconType="solid" />            |  |
-| eth\_unsubscribe                          | <Icon icon="square-check"  iconType="solid" />            | WSS |
+| eth\_unsubscribe                          | <Icon icon="square-check"  iconType="solid" />            | WebSocket only |
 | net\_listening                            | <Icon icon="square-check"  iconType="solid" />            |  |
 | net\_peerCount                            | <Icon icon="square-check"  iconType="solid" />            |  |
 | net\_version                              | <Icon icon="square-check"  iconType="solid" />            |  |
-| rpc\_modules                              | <Icon icon="square-check"  iconType="solid" />            |  |
-| trace\_block                              | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| trace\_call                               | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| trace\_callMany                           | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| trace\_filter                             | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| trace\_get                                | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| trace\_rawTransaction                     | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| trace\_replayBlockTransactions            | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| trace\_replayTransaction                  | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| trace\_transaction                        | <Icon icon="xmark"  iconType="solid" />            | returns `-32601` |
-| txpool\_content                           | <Icon icon="xmark"  iconType="solid" />            | not available on Global Nodes — see [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access) |
-| txpool\_contentFrom                       | <Icon icon="xmark"  iconType="solid" />            | not available on Global Nodes |
-| txpool\_inspect                           | <Icon icon="xmark"  iconType="solid" />            | not available on Global Nodes |
-| txpool\_status                            | <Icon icon="square-check"  iconType="solid" />            | responds, but the pool always reads empty |
+| rpc\_modules                              | <Icon icon="square-check"  iconType="solid" />            | returns `debug`, `eth`, `net`, `rpc`, `txpool`, and `web3` |
+| trace\_block                              | <Icon icon="xmark"  iconType="solid" />            | use `debug_traceBlockByNumber` |
+| trace\_call                               | <Icon icon="xmark"  iconType="solid" />            | use `debug_traceCall` |
+| trace\_callMany                           | <Icon icon="xmark"  iconType="solid" />            |  |
+| trace\_filter                             | <Icon icon="xmark"  iconType="solid" />            |  |
+| trace\_get                                | <Icon icon="xmark"  iconType="solid" />            |  |
+| trace\_rawTransaction                     | <Icon icon="xmark"  iconType="solid" />            |  |
+| trace\_replayBlockTransactions            | <Icon icon="xmark"  iconType="solid" />            |  |
+| trace\_replayTransaction                  | <Icon icon="xmark"  iconType="solid" />            |  |
+| trace\_transaction                        | <Icon icon="xmark"  iconType="solid" />            | use `debug_traceTransaction` |
+| txpool\_content                           | <Icon icon="xmark"  iconType="solid" />            | not served on Global Nodes |
+| txpool\_contentFrom                       | <Icon icon="xmark"  iconType="solid" />            | not served on Global Nodes |
+| txpool\_inspect                           | <Icon icon="xmark"  iconType="solid" />            | not served on Global Nodes |
+| txpool\_status                            | <Icon icon="square-check"  iconType="solid" />            | always shows an empty pool |
 | web3\_clientVersion                       | <Icon icon="square-check"  iconType="solid" />            |  |
 | web3\_sha3                                | <Icon icon="square-check"  iconType="solid" />            |  |
