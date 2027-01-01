@@ -123,10 +123,8 @@ print("Balance:", web3.from_wei(balance, "ether"), "ETH")
   web3.py rejects lowercase addresses with `InvalidAddress`. Wrap any address you did not get from the library itself in `Web3.to_checksum_address()`, as above.
 </Note>
 
-## Three World Chain behaviors that affect tooling
+## World Chain behaviors that affect tooling
 
-**There is no transaction pool to read.** The `txpool_*` namespace is not served — `txpool_status`, `txpool_content`, `txpool_contentFrom`, and `txpool_inspect` all return `-32601`. No mode or plan change turns them on, because World Chain is an OP Stack chain and pending transactions stay with the sequencer.
+**Follow new blocks instead of pending transactions.** The World Chain sequencer keeps pending transactions private until it includes them in a block. Pending transaction subscriptions and filters start without an error and stay empty, and the `txpool_*` methods aren't available on any plan or in any node mode. Subscribe to `newHeads` over WebSocket, and read each new block. See [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access).
 
-**Pending-transaction subscriptions succeed and then deliver nothing.** `eth_subscribe("newPendingTransactions")` returns a subscription ID and `eth_newPendingTransactionFilter` returns a filter ID, so neither call looks like it failed. No transaction ever arrives. `newHeads` and `logs` subscriptions both work normally. See [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access).
-
-**Filters are node-local.** A [Global Node](/docs/global-elastic-node) endpoint is load balanced across backends, and a filter created by `eth_newFilter` or `eth_newBlockFilter` lives on the backend that created it. A follow-up `eth_getFilterChanges` that lands elsewhere returns `-32602 filter not found`. Poll [eth\_getLogs](/reference/ethereum-getlogs) over an explicit block range instead, or hold a WSS subscription, which keeps one connection to one backend for its lifetime.
+**Get events with `eth_getLogs` or a subscription, not with filters.** A filter created by `eth_newFilter` or `eth_newBlockFilter` exists only on the node that created it, and a [Global Node](/docs/global-elastic-node) endpoint balances your requests across several nodes. If a later `eth_getFilterChanges` request reaches another node, it returns `filter not found`. Request an explicit block range with [eth\_getLogs](/reference/ethereum-getlogs), or use a WebSocket subscription, which keeps one connection to one node for as long as it is open.

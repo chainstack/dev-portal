@@ -145,12 +145,14 @@ print("Gas balance:", web3.from_wei(balance, "ether"), "USDT0")
 
 ## Stable behaviors that affect tooling
 
-**No `trace_*` namespace.** All nine Parity-style trace methods return `-32601`. Any library helper or indexer that reaches for `trace_block` or `trace_transaction` will fail. Use `debug_traceBlockByNumber` and `debug_traceTransaction` with the `callTracer` instead — see [Stable methods](/docs/stable-methods#the-trace-namespace-is-not-served) for the full swap table.
+**Trace with the `debug_*` methods.** Stable doesn't have the `trace_*` namespace, so a library helper or an indexer that calls `trace_block` or `trace_transaction` fails. Use `debug_traceBlockByNumber` and `debug_traceTransaction` with `callTracer` instead. For the replacement of each method, see [Stable methods](/docs/stable-methods#debug-and-tracing).
 
-**The transaction pool reads empty.** `txpool_status` returns successfully and reports nothing pending, and `txpool_content`, `txpool_contentFrom`, and `txpool_inspect` return `-32601`. Pending-transaction subscriptions and filters hand back an ID and then deliver no transactions. Do not build a pending-transaction feed on Stable. See [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access).
+**Follow new blocks instead of pending transactions.** Pending transactions aren't visible on Stable: pending transaction subscriptions and filters start without an error and stay empty, and `txpool_status` always shows an empty pool. Subscribe to `newHeads` over WebSocket, and read each new block. See [What gives you mempool access](/docs/mempool-configuration#what-gives-you-mempool-access).
 
-**Three methods behave unlike Geth.** `eth_getProof` returns a Cosmos IAVL proof rather than an Ethereum Merkle-Patricia proof, and needs an explicit block number — passing `latest` returns `-32000 proof queries at height <= 2 are not supported`. `eth_createAccessList` returns `-32603 method handler crashed`; since Stable charges a flat base fee, an access list buys you nothing here anyway. `eth_simulateV1` is not implemented.
+**Set an explicit block number for `eth_getProof`.** The method doesn't work with `latest`. Stable returns the proof in the IAVL format of the Cosmos SDK, so Ethereum proof libraries can't check it.
+
+**Build transactions without `eth_createAccessList`.** Stable doesn't have this method.
 
 **`eth_getLogs` is capped at 10,000 blocks.** Exceeding it returns `-32000 maximum [from, to] blocks distance: 10000`, and a query that matches too much returns `-32000 query returned more than 10000 results`. Paginate on both. See [EVM range limits](/docs/limits#evm-range-limits).
 
-**Filters are node-local.** A [Global Node](/docs/global-elastic-node) endpoint is load balanced across backends, and a filter created by `eth_newFilter` or `eth_newBlockFilter` lives on the backend that created it. A follow-up `eth_getFilterChanges` that lands elsewhere returns `-32000 filter not found`. Poll [eth\_getLogs](/reference/ethereum-getlogs) over an explicit block range instead, or hold a WSS subscription, which keeps one connection to one backend for its lifetime.
+**Get events with `eth_getLogs` or a subscription, not with filters.** A filter created by `eth_newFilter` or `eth_newBlockFilter` exists only on the node that created it, and a [Global Node](/docs/global-elastic-node) endpoint balances your requests across several nodes. If a later `eth_getFilterChanges` request reaches another node, it returns `filter not found`. Request an explicit block range with [eth\_getLogs](/reference/ethereum-getlogs), or use a WebSocket subscription, which keeps one connection to one node for as long as it is open.
